@@ -36,6 +36,7 @@ struct SelfPlaySlot {
     bool finished = true;
     bool tree_valid = false;
     std::vector<RecordedSample> ep_samples;
+    std::vector<int> ep_moves;
 };
 
 inline py::tuple build_eval_tensors(
@@ -119,6 +120,7 @@ py::dict run_batched_selfplay(
         if (next_game_idx < total_games) {
             slots[g].state.reset(n, init_rb_list[next_game_idx], init_rw_list[next_game_idx]);
             slots[g].ep_samples.clear();
+            slots[g].ep_moves.clear();
             slots[g].move_active = false;
             slots[g].finished = false;
             slots[g].tree_valid = false;
@@ -137,10 +139,17 @@ py::dict run_batched_selfplay(
     SelfPlayDataset ds;
     ds.n = n;
     std::vector<int> legal_buf;
+    py::list py_summaries;
+    struct ReplayEntry {
+        int score;
+        py::dict data;
+    };
+    std::vector<ReplayEntry> best_replays;
 
     auto flush_episode = [&](int g) {
         SelfPlaySlot& sl = slots[g];
         int winner = sl.state.done ? sl.state.winner : EMPTY;
+        int term_reason = sl.state.done ? sl.state.term_reason : TERM_MAX_PLIES;
         int b_tot = sl.state.total_stones(BLACK);
         int w_tot = sl.state.total_stones(WHITE);
         int total_plies_game = sl.state.ply;
@@ -150,6 +159,32 @@ py::dict run_batched_selfplay(
         if (winner == BLACK) ds.black_wins += 1;
         else if (winner == WHITE) ds.white_wins += 1;
         else ds.draws += 1;
+
+        py::dict gsum;
+        gsum["n"] = n;
+        gsum["rb"] = sl.state.init_reserve_black;
+        gsum["rw"] = sl.state.init_reserve_white;
+        gsum["winner"] = winner;
+        gsum["plies"] = total_plies_game;
+        gsum["term_reason"] = term_reason;
+        gsum["captures"] = sl.state.total_captures;
+        gsum["max_chain"] = sl.state.max_chain;
+        py_summaries.append(gsum);
+
+        int r_score = sl.state.max_chain * 10 + sl.state.total_captures + (winner != EMPTY ? 1 : 0);
+        if (best_replays.size() < 4) {
+            py::dict rep = py::dict(gsum);
+            rep["moves"] = sl.ep_moves;
+            best_replays.push_back(ReplayEntry{r_score, rep});
+        } else {
+            auto min_it = std::min_element(best_replays.begin(), best_replays.end(),
+                [](const ReplayEntry& a, const ReplayEntry& b) { return a.score < b.score; });
+            if (r_score > min_it->score) {
+                py::dict rep = py::dict(gsum);
+                rep["moves"] = sl.ep_moves;
+                *min_it = ReplayEntry{r_score, rep};
+            }
+        }
 
         int ep_len = static_cast<int>(sl.ep_samples.size());
         for (int idx = 0; idx < ep_len; ++idx) {
@@ -193,6 +228,7 @@ py::dict run_batched_selfplay(
             }
             if (legal_buf.size() == 1) {
                 int forced_a = legal_buf[0];
+                sl.ep_moves.push_back(forced_a);
                 sl.state.step(forced_a);
                 if (use_subtree_reuse && sl.tree_valid) {
                     sl.tree_valid = sl.tree.advance_root(forced_a, sl.state);
@@ -359,6 +395,7 @@ py::dict run_batched_selfplay(
 
                 float temp = (sl.state.ply < temp_moves) ? 1.0f : late_temp;
                 int action = sl.tree.pick_action(temp, rng);
+                sl.ep_moves.push_back(action);
                 sl.state.step(action);
                 if (use_subtree_reuse) {
                     sl.tree_valid = sl.tree.advance_root(action, sl.state);
@@ -444,6 +481,11 @@ py::dict run_batched_selfplay(
         std::memcpy(out_tp.mutable_data(), ds.train_policy.data(), ds.train_policy.size() * sizeof(uint8_t));
     }
 
+    py::list py_replays;
+    for (const auto& re : best_replays) {
+        py_replays.append(re.data);
+    }
+
     py::dict out;
     out["spatial"] = out_sp;
     out["global_feats"] = out_gf;
@@ -460,6 +502,8 @@ py::dict run_batched_selfplay(
     out["white_wins"] = ds.white_wins;
     out["draws"] = ds.draws;
     out["avg_plies"] = ds.total_games > 0 ? (ds.total_plies / ds.total_games) : 0.0;
+    out["game_summaries"] = py_summaries;
+    out["sample_replays"] = py_replays;
     return out;
 }
 
@@ -783,9 +827,12 @@ PYBIND11_MODULE(_capture_gomoku_cpp, m) {
         .def_readonly("candidate_lines_mask", &GameState::candidate_lines_mask)
         .def_readonly("is_bonus_move", &GameState::is_bonus_move)
         .def_readonly("chain_length", &GameState::chain_length)
+        .def_readonly("total_captures", &GameState::total_captures)
+        .def_readonly("max_chain", &GameState::max_chain)
         .def_readonly("ply", &GameState::ply)
         .def_readonly("done", &GameState::done)
         .def_readonly("winner", &GameState::winner)
+        .def_readonly("term_reason", &GameState::term_reason)
         .def_property_readonly("board", [](const GameState& s) {
             return std::vector<int>(s.board.begin(), s.board.end());
         })

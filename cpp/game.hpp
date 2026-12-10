@@ -17,6 +17,12 @@ constexpr int PHASE_PLACE = 0;
 constexpr int PHASE_CHOOSE_LINE = 1;
 constexpr int PHASE_REMOVE = 2;
 
+constexpr int TERM_NONE = 0;
+constexpr int TERM_WIPED_OUT = 1;
+constexpr int TERM_RESERVE_EXHAUSTED = 2;
+constexpr int TERM_BOARD_FULL = 3;
+constexpr int TERM_MAX_PLIES = 4;
+
 constexpr int NUM_SPATIAL_CHANNELS = 14;
 constexpr int NUM_GLOBAL_FEATURES = 24;
 constexpr int NUM_LINE_ACTIONS = 20;
@@ -103,9 +109,12 @@ struct GameState {
     uint32_t candidate_lines_mask = 0;
     bool is_bonus_move = false;
     int chain_length = 0;
+    int total_captures = 0;
+    int max_chain = 0;
     int ply = 0;
     bool done = false;
     int winner = EMPTY;
+    int term_reason = TERM_NONE;
 
     GameState() = default;
 
@@ -135,9 +144,12 @@ struct GameState {
         candidate_lines_mask = 0;
         is_bonus_move = false;
         chain_length = 0;
+        total_captures = 0;
+        max_chain = 0;
         ply = 0;
         done = false;
         winner = EMPTY;
+        term_reason = TERM_NONE;
     }
 
     inline int action_size() const { return n * n + NUM_LINE_ACTIONS; }
@@ -200,6 +212,7 @@ struct GameState {
         set_reserve(me, get_reserve(me) + 5);
         empty_count += 5;
         candidate_lines_mask = 0;
+        ++total_captures;
 
         if (get_on_board(opp) > 0) {
             phase = PHASE_REMOVE;
@@ -211,10 +224,12 @@ struct GameState {
             if (get_on_board(opp) + get_reserve(opp) == 0) {
                 done = true;
                 winner = me;
+                term_reason = TERM_WIPED_OUT;
             } else {
                 phase = PHASE_PLACE;
                 is_bonus_move = true;
                 ++chain_length;
+                if (chain_length > max_chain) max_chain = chain_length;
             }
         }
     }
@@ -291,14 +306,17 @@ struct GameState {
                 if (get_reserve(opp) + get_on_board(opp) == 0) {
                     done = true;
                     winner = me;
+                    term_reason = TERM_WIPED_OUT;
                 } else if (empty_count == 0) {
                     done = true;
+                    term_reason = TERM_BOARD_FULL;
                     if (reserve_black > reserve_white) winner = BLACK;
                     else if (reserve_white > reserve_black) winner = WHITE;
                     else winner = EMPTY;
                 } else if (get_reserve(opp) == 0) {
                     done = true;
                     winner = me;
+                    term_reason = TERM_RESERVE_EXHAUSTED;
                 }
             } else {
                 candidate_lines_mask = cmask;
@@ -330,10 +348,12 @@ struct GameState {
             if (get_on_board(opp) + get_reserve(opp) == 0) {
                 done = true;
                 winner = me;
+                term_reason = TERM_WIPED_OUT;
             } else {
                 phase = PHASE_PLACE;
                 is_bonus_move = true;
                 ++chain_length;
+                if (chain_length > max_chain) max_chain = chain_length;
             }
             return;
         }

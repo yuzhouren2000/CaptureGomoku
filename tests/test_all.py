@@ -16,6 +16,10 @@ from capture_gomoku import (
     PHASE_PLACE,
     PHASE_CHOOSE_LINE,
     PHASE_REMOVE,
+    TERM_NONE,
+    TERM_WIPED_OUT,
+    TERM_RESERVE_EXHAUSTED,
+    TERM_BOARD_FULL,
     NUM_LINE_ACTIONS,
     LINE_D4_PERM,
     CaptureGomokuState,
@@ -32,7 +36,7 @@ from capture_gomoku.engine import (
     make_batched_nn_eval,
 )
 from capture_gomoku.model import CaptureGomokuNet
-from capture_gomoku.pipeline import run_pipeline
+from capture_gomoku.pipeline import resolve_active_stage, run_pipeline
 
 
 class TestRules(unittest.TestCase):
@@ -64,6 +68,8 @@ class TestRules(unittest.TestCase):
         self.assertEqual(s.chain_length, 1)
         self.assertEqual(s.on_board_white, 3)
         self.assertEqual(s.reserve_white, 16)
+        self.assertEqual(s.total_captures, 1)
+        self.assertEqual(s.max_chain, 1)
 
     def test_six_in_a_row_leaves_extra_stone(self) -> None:
         s = CaptureGomokuState(9, 20, 20)
@@ -157,6 +163,7 @@ class TestRules(unittest.TestCase):
         s.step(2 * 7 + 1)
         self.assertTrue(s.done)
         self.assertEqual(s.winner, BLACK)
+        self.assertEqual(s.term_reason, TERM_RESERVE_EXHAUSTED)
 
     def test_opp_zero_total_immediate_win(self) -> None:
         s = CaptureGomokuState(7, 10, 1)
@@ -176,6 +183,7 @@ class TestRules(unittest.TestCase):
         s.step(0 * 7 + 0)
         self.assertTrue(s.done)
         self.assertEqual(s.winner, BLACK)
+        self.assertEqual(s.term_reason, TERM_WIPED_OUT)
 
     def test_full_board_reserve_comparison(self) -> None:
         for rb_rem, rw_rem, expected_winner in [(3, 1, BLACK), (1, 4, WHITE), (2, 2, EMPTY)]:
@@ -203,6 +211,7 @@ class TestRules(unittest.TestCase):
             s.step(4 * 5 + 4)
             self.assertTrue(s.done)
             self.assertEqual(s.winner, expected_winner)
+            self.assertEqual(s.term_reason, TERM_BOARD_FULL)
 
 
 class TestModelAndSymmetry(unittest.TestCase):
@@ -384,6 +393,13 @@ class TestMCTSAndPipeline(unittest.TestCase):
         self.assertGreater(float(pi[0]), float(pi[2]))
         self.assertGreater(float(pi[2]), 0.0)
 
+    def test_stage_curriculum_resolution(self) -> None:
+        self.assertEqual(resolve_active_stage("auto", 1), "stage1")
+        self.assertEqual(resolve_active_stage("auto", 100), "stage1")
+        self.assertEqual(resolve_active_stage("auto", 101), "stage2")
+        self.assertEqual(resolve_active_stage("auto", 350), "stage2")
+        self.assertEqual(resolve_active_stage("auto", 351), "stage3")
+
     def test_end_to_end_smoke_cpu(self) -> None:
         model = CaptureGomokuNet("tiny").eval()
         eval_fn = make_batched_nn_eval(model, torch.device("cpu"), use_amp=False)
@@ -410,7 +426,15 @@ class TestMCTSAndPipeline(unittest.TestCase):
             self.assertEqual(len(lines), 1)
             rec = json.loads(lines[0])
             self.assertEqual(rec["iteration"], 1)
+            self.assertEqual(rec["stage"], "smoke")
+            self.assertIn("elo_estimate", rec)
+            self.assertIn("term_counts", rec)
+            self.assertIn("avg_captures", rec)
             self.assertGreater(rec["sp_samples"], 0)
+            run_dir = metrics_path.parent
+            self.assertTrue((run_dir / "anchors.json").exists())
+            for fn in ("summary.json", "metrics.json", "opening_komi.json", "games.json", "komi_stats.json"):
+                self.assertTrue((run_dir / "dashboard_data" / fn).exists())
 
 
 @unittest.skipUnless(HAS_CPP_ENGINE, "C++ extension _capture_gomoku_cpp not built")
@@ -453,6 +477,9 @@ class TestCppParity(unittest.TestCase):
 
             self.assertEqual(py_s.done, cpp_s.done)
             self.assertEqual(py_s.winner, cpp_s.winner)
+            self.assertEqual(py_s.term_reason, cpp_s.term_reason)
+            self.assertEqual(py_s.total_captures, cpp_s.total_captures)
+            self.assertEqual(py_s.max_chain, cpp_s.max_chain)
             self.assertEqual(py_s.board, cpp_s.board)
 
     def test_cpp_d4_symmetry_roundtrip(self) -> None:

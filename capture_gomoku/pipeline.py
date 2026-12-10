@@ -1,9 +1,10 @@
-"""Resumable AlphaZero/KataGo training pipeline with GitHub Release & local persistence."""
+"""Resumable AlphaZero/KataGo curriculum pipeline with anchor Elo & GitHub Pages dashboard sync."""
 
 from __future__ import annotations
 
 import argparse
 import copy
+import datetime
 import json
 import math
 import os
@@ -16,67 +17,168 @@ import torch
 from .eval import EVAL_CONFIGS, eval_vs_heuristic, eval_vs_model, evaluate_opening_komi
 from .github_sync import sync_restore_run, sync_upload_run
 from .model import CaptureGomokuNet
-from .selfplay import generate_selfplay_iteration
+from .selfplay import DEFAULT_SIZE_WEIGHTS, generate_selfplay_iteration
 from .train import ReplayBuffer, train_steps
 
+STAGE1_WEIGHTS: Dict[int, float] = {7: 2.5, 9: 2.5, 11: 2.0, 13: 1.5, 15: 1.5}
+STAGE23_WEIGHTS: Dict[int, float] = {
+    7: 1.0,
+    8: 0.7,
+    9: 1.5,
+    10: 0.8,
+    11: 2.2,
+    12: 0.9,
+    13: 2.3,
+    14: 0.9,
+    15: 2.8,
+}
 
-def _mode_defaults(mode: str) -> Dict[str, object]:
-    if mode == "smoke":
+
+def _stage_defaults(stage: str) -> Dict[str, object]:
+    if stage == "smoke":
         return {
             "games_per_iter": 48,
             "sizes_per_iter": 1,
+            "size_weights": DEFAULT_SIZE_WEIGHTS,
             "full_sims": 96,
             "fast_sims": 24,
             "full_prob": 0.30,
             "num_concurrent": 48,
             "parallel_leaves": 4,
+            "temp_moves": 20,
+            "late_temp": 0.15,
             "train_steps": 60,
             "batch_size": 128,
             "max_buffer_samples": 100_000,
+            "lr": 3e-4,
             "eval_every": 1,
+            "anchor_every": 2,
             "heur_games_per_cfg": 2,
-            "heur_sims": 24,
-            "arena_games_per_cfg": 4,
-            "arena_sims": 32,
+            "heur_sims": 12,
+            "arena_games_per_cfg": 2,
+            "arena_sims": 16,
             "allowed_sizes": [7, 9, 11, 13, 15],
         }
-    if mode == "train":
+    if stage == "stage1":
         return {
             "games_per_iter": 192,
             "sizes_per_iter": 2,
-            "full_sims": 200,
-            "fast_sims": 40,
+            "size_weights": STAGE1_WEIGHTS,
+            "full_sims": 160,
+            "fast_sims": 32,
             "full_prob": 0.25,
             "num_concurrent": 96,
             "parallel_leaves": 4,
+            "temp_moves": 20,
+            "late_temp": 0.15,
             "train_steps": 250,
             "batch_size": 256,
-            "max_buffer_samples": 350_000,
+            "max_buffer_samples": 140_000,
+            "lr": 3e-4,
             "eval_every": 5,
-            "heur_games_per_cfg": 4,
+            "anchor_every": 10,
+            "heur_games_per_cfg": 2,
+            "heur_sims": 32,
+            "arena_games_per_cfg": 4,
+            "arena_sims": 48,
+            "allowed_sizes": [7, 9, 11, 13, 15],
+        }
+    if stage == "stage2":
+        return {
+            "games_per_iter": 192,
+            "sizes_per_iter": 2,
+            "size_weights": STAGE23_WEIGHTS,
+            "full_sims": 280,
+            "fast_sims": 48,
+            "full_prob": 0.25,
+            "num_concurrent": 96,
+            "parallel_leaves": 4,
+            "temp_moves": 16,
+            "late_temp": 0.10,
+            "train_steps": 300,
+            "batch_size": 256,
+            "max_buffer_samples": 350_000,
+            "lr": 2e-4,
+            "eval_every": 5,
+            "anchor_every": 15,
+            "heur_games_per_cfg": 2,
+            "heur_sims": 32,
+            "arena_games_per_cfg": 4,
+            "arena_sims": 48,
+            "allowed_sizes": [7, 8, 9, 10, 11, 12, 13, 14, 15],
+        }
+    if stage == "stage3":
+        return {
+            "games_per_iter": 192,
+            "sizes_per_iter": 2,
+            "size_weights": STAGE23_WEIGHTS,
+            "full_sims": 400,
+            "fast_sims": 64,
+            "full_prob": 0.25,
+            "num_concurrent": 96,
+            "parallel_leaves": 4,
+            "temp_moves": 12,
+            "late_temp": 0.08,
+            "train_steps": 300,
+            "batch_size": 256,
+            "max_buffer_samples": 450_000,
+            "lr": 8e-5,
+            "eval_every": 5,
+            "anchor_every": 15,
+            "heur_games_per_cfg": 2,
             "heur_sims": 48,
-            "arena_games_per_cfg": 8,
+            "arena_games_per_cfg": 4,
             "arena_sims": 64,
             "allowed_sizes": [7, 8, 9, 10, 11, 12, 13, 14, 15],
         }
-    raise ValueError(f"Unknown mode '{mode}'")
+    if stage == "train":
+        return _stage_defaults("stage2")
+    raise ValueError(f"Unknown mode/stage '{stage}'")
 
 
-def _compute_lr(it: int, max_iters: int, base_lr: float, warmup_iters: int = 5) -> float:
+def resolve_active_stage(mode: str, iteration: int) -> str:
+    if mode == "auto":
+        if iteration <= 100:
+            return "stage1"
+        if iteration <= 350:
+            return "stage2"
+        return "stage3"
+    return mode
+
+
+def _compute_lr(it: int, max_iters: int, base_lr: float, mode: str, warmup_iters: int = 5) -> float:
+    if mode == "smoke":
+        return base_lr
     if it <= warmup_iters:
         return base_lr * (0.25 + 0.75 * (it / max(1, warmup_iters)))
+    if mode == "auto":
+        return base_lr
     progress = (it - warmup_iters) / max(1, max_iters - warmup_iters)
     progress = min(1.0, max(0.0, progress))
-    return base_lr * (0.15 + 0.85 * 0.5 * (1.0 + math.cos(math.pi * progress)))
+    return base_lr * (0.20 + 0.80 * 0.5 * (1.0 + math.cos(math.pi * progress)))
+
+
+def _score_to_elo(anchor_elo: float, score: float) -> float:
+    p = max(0.04, min(0.96, float(score)))
+    return anchor_elo + 400.0 * math.log10(p / (1.0 - p))
+
+
+def _load_json_or(path: Path, default):
+    if path.exists():
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return default
 
 
 def run_pipeline(
     drive_dir: Path,
     run_name: str = "main_v1",
     preset: str = "main",
-    mode: str = "train",
+    mode: str = "auto",
     max_iters: int = 100,
-    lr: float = 3e-4,
+    lr: Optional[float] = None,
     weight_decay: float = 1e-4,
     seed: int = 42,
     device_str: Optional[str] = None,
@@ -89,23 +191,10 @@ def run_pipeline(
     compile_mode: Optional[str] = None,
     use_async: bool = True,
     github_repo: str = "",
+    dashboard_repo: str = "",
     sync_every: int = 2,
     max_replay_shards: int = 80,
 ) -> Path:
-    cfg = _mode_defaults(mode)
-    if allowed_sizes is not None:
-        cfg["allowed_sizes"] = allowed_sizes
-    if games_per_iter is not None:
-        cfg["games_per_iter"] = games_per_iter
-    if sizes_per_iter is not None:
-        cfg["sizes_per_iter"] = sizes_per_iter
-    if num_concurrent is not None:
-        cfg["num_concurrent"] = num_concurrent
-    if parallel_leaves is not None:
-        cfg["parallel_leaves"] = parallel_leaves
-    if train_steps_per_iter is not None:
-        cfg["train_steps"] = train_steps_per_iter
-
     if device_str is None:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     else:
@@ -114,11 +203,17 @@ def run_pipeline(
     run_dir = Path(drive_dir) / "runs" / run_name
     ckpt_dir = run_dir / "checkpoints"
     replay_dir = run_dir / "replay"
+    dash_dir = run_dir / "dashboard_data"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     replay_dir.mkdir(parents=True, exist_ok=True)
+    dash_dir.mkdir(parents=True, exist_ok=True)
+
     metrics_path = run_dir / "metrics.jsonl"
     latest_path = ckpt_dir / "latest.pt"
     best_path = ckpt_dir / "best.pt"
+    anchors_path = run_dir / "anchors.json"
+    komi_stats_path = dash_dir / "komi_stats.json"
+    games_json_path = dash_dir / "games.json"
 
     gh_token = os.environ.get("GITHUB_TOKEN", "").strip()
     if github_repo and gh_token and not latest_path.exists():
@@ -129,12 +224,13 @@ def run_pipeline(
     model = CaptureGomokuNet(preset=preset).to(device)
     ema_model = copy.deepcopy(model).to(device)
     ema_model.eval()
+    init_lr = lr if lr is not None else float(_stage_defaults(resolve_active_stage(mode, 1))["lr"])
     try:
         optimizer = torch.optim.AdamW(
-            model.parameters(), lr=lr, weight_decay=weight_decay, fused=(device.type == "cuda")
+            model.parameters(), lr=init_lr, weight_decay=weight_decay, fused=(device.type == "cuda")
         )
     except TypeError:
-        optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
+        optimizer = torch.optim.AdamW(model.parameters(), lr=init_lr, weight_decay=weight_decay)
 
     if compile_mode is None:
         compile_mode = "none"
@@ -157,19 +253,72 @@ def run_pipeline(
     best_model.load_state_dict(best_ckpt["model"])
     best_model.eval()
 
+    anchors: List[Dict[str, object]] = _load_json_or(anchors_path, [])
+    if not anchors:
+        a1_file = "anchor_iter_0001.pt"
+        torch.save({"model": ema_model.state_dict(), "preset": preset, "iteration": 1}, ckpt_dir / a1_file)
+        anchors = [{"iteration": 1, "elo": 0.0, "file": a1_file}]
+        anchors_path.write_text(json.dumps(anchors, indent=2), encoding="utf-8")
+
+    anchor_model = CaptureGomokuNet(preset=preset).to(device)
+    cur_anchor = anchors[-1]
+    anchor_file_path = ckpt_dir / str(cur_anchor["file"])
+    if anchor_file_path.exists():
+        a_ckpt = torch.load(anchor_file_path, map_location=device, weights_only=False)
+        anchor_model.load_state_dict(a_ckpt["model"])
+    else:
+        anchor_model.load_state_dict(best_model.state_dict())
+    anchor_model.eval()
+
+    komi_stats = _load_json_or(
+        komi_stats_path,
+        {
+            "total_games": 0,
+            "total_captures": 0,
+            "max_chain_seen": 0,
+            "term_counts": {"wiped_out": 0, "reserve_exhausted": 0, "board_full": 0, "max_plies": 0},
+            "buckets": {},
+        },
+    )
+    rolling_games: List[Dict[str, object]] = _load_json_or(games_json_path, [])
+
+    all_metrics: List[Dict[str, object]] = []
+    if metrics_path.exists():
+        for line in metrics_path.read_text(encoding="utf-8").splitlines():
+            if line.strip():
+                try:
+                    all_metrics.append(json.loads(line))
+                except Exception:
+                    pass
+
     n_params = sum(p.numel() for p in model.parameters())
     print(
         f"Pipeline start: run={run_name}, preset={preset} ({n_params:,} params), "
-        f"mode={mode}, device={device}, iters={start_iter}..{max_iters}, "
-        f"concurrent={cfg['num_concurrent']}, leaves={cfg['parallel_leaves']}, "
-        f"sizes_per_iter={cfg['sizes_per_iter']}"
+        f"mode={mode}, device={device}, iters={start_iter}..{max_iters}"
     )
 
-    buffer = ReplayBuffer(max_samples=int(cfg["max_buffer_samples"]))
+    buffer = ReplayBuffer(max_samples=int(_stage_defaults(resolve_active_stage(mode, start_iter))["max_buffer_samples"]))
 
     for it in range(start_iter, max_iters + 1):
         t_iter = time.perf_counter()
-        cur_lr = _compute_lr(it, max_iters, lr) if mode == "train" else lr
+        active_stage = resolve_active_stage(mode, it)
+        cfg = _stage_defaults(active_stage)
+        if allowed_sizes is not None:
+            cfg["allowed_sizes"] = allowed_sizes
+        if games_per_iter is not None:
+            cfg["games_per_iter"] = games_per_iter
+        if sizes_per_iter is not None:
+            cfg["sizes_per_iter"] = sizes_per_iter
+        if num_concurrent is not None:
+            cfg["num_concurrent"] = num_concurrent
+        if parallel_leaves is not None:
+            cfg["parallel_leaves"] = parallel_leaves
+        if train_steps_per_iter is not None:
+            cfg["train_steps"] = train_steps_per_iter
+
+        buffer.max_samples = int(cfg["max_buffer_samples"])
+        base_lr = lr if lr is not None else float(cfg["lr"])
+        cur_lr = _compute_lr(it, max_iters, base_lr, mode)
         for pg in optimizer.param_groups:
             pg["lr"] = cur_lr
 
@@ -184,8 +333,11 @@ def run_pipeline(
             full_prob=float(cfg["full_prob"]),
             num_concurrent=int(cfg["num_concurrent"]),
             parallel_leaves=int(cfg["parallel_leaves"]),
+            temp_moves=int(cfg["temp_moves"]),
+            late_temp=float(cfg["late_temp"]),
             allowed_sizes=list(cfg["allowed_sizes"]),
             sizes_per_iter=int(cfg["sizes_per_iter"]),
+            size_weights=cfg["size_weights"],  # type: ignore[arg-type]
             compile_mode=compile_mode,
             use_async=use_async,
             seed=seed,
@@ -204,10 +356,34 @@ def run_pipeline(
             seed=seed + it,
         )
 
+        # Accumulate game analytics & rolling replays
+        komi_stats["total_games"] = int(komi_stats["total_games"]) + int(sp_stats["total_games"])
+        komi_stats["total_captures"] = int(komi_stats["total_captures"]) + int(
+            round(float(sp_stats["avg_captures"]) * int(sp_stats["total_games"]))
+        )
+        komi_stats["max_chain_seen"] = max(int(komi_stats["max_chain_seen"]), int(sp_stats["max_chain_seen"]))
+        for k_tc, v_tc in sp_stats["term_counts"].items():  # type: ignore[union-attr]
+            komi_stats["term_counts"][k_tc] = int(komi_stats["term_counts"].get(k_tc, 0)) + int(v_tc)
+        for kb_k, kb_v in sp_stats["komi_buckets"].items():  # type: ignore[union-attr]
+            cur_b = komi_stats["buckets"].setdefault(
+                kb_k, {"games": 0, "black_wins": 0, "white_wins": 0, "draws": 0}
+            )
+            cur_b["games"] += int(kb_v["games"])
+            cur_b["black_wins"] += int(kb_v["black_wins"])
+            cur_b["white_wins"] += int(kb_v["white_wins"])
+            cur_b["draws"] += int(kb_v["draws"])
+
+        new_replays = list(sp_stats.get("sample_replays", []))
+        if new_replays:
+            rolling_games = (rolling_games + new_replays)[-30:]
+
         record: Dict[str, object] = {
             "iteration": it,
+            "stage": active_stage,
             "global_step": global_step,
+            "lr": round(cur_lr, 6),
             "preset": preset,
+            "n_params": n_params,
             "has_cpp": sp_stats["has_cpp_engine"],
             "buffer_samples": buf_count,
             "sp_games": sp_stats["total_games"],
@@ -218,6 +394,10 @@ def run_pipeline(
             "sp_white_wins": sp_stats["white_wins"],
             "sp_draws": sp_stats["draws"],
             "sp_avg_plies": round(float(sp_stats["avg_plies"]), 2),
+            "avg_captures": round(float(sp_stats["avg_captures"]), 2),
+            "avg_max_chain": round(float(sp_stats["avg_max_chain"]), 2),
+            "max_chain_seen": int(sp_stats["max_chain_seen"]),
+            "term_counts": sp_stats["term_counts"],
             "sp_evals_per_sec": round(float(sp_stats["evals_per_sec"]), 1),
             "sp_games_per_min": round(float(sp_stats["games_per_min"]), 2),
             "train_loss": round(float(tr_stats["train_loss"]), 4),
@@ -227,8 +407,9 @@ def run_pipeline(
             "train_samples_per_sec": round(float(tr_stats["samples_per_sec"]), 1),
         }
 
-        if it % int(cfg["eval_every"]) == 0 or it == max_iters:
-            eval_cfgs = EVAL_CONFIGS if mode == "train" else [(7, 15, 15), (9, 20, 20), (11, 25, 25)]
+        do_eval = (it % int(cfg["eval_every"]) == 0) or (it == max_iters) or (it <= 2 and active_stage != "smoke")
+        if do_eval:
+            eval_cfgs = EVAL_CONFIGS if active_stage != "smoke" else [(7, 15, 15), (9, 20, 20), (11, 25, 25)]
             h_res = eval_vs_heuristic(
                 ema_model,
                 device,
@@ -257,8 +438,34 @@ def run_pipeline(
             else:
                 record["promoted_best"] = False
 
-            komi_probe = evaluate_opening_komi(ema_model, device, num_sims=32 if mode == "smoke" else 96)
+            cur_anchor = anchors[-1]
+            anc_res = eval_vs_model(
+                ema_model,
+                anchor_model,
+                device,
+                configs=eval_cfgs,
+                games_per_config=int(cfg["arena_games_per_cfg"]),
+                num_sims=int(cfg["arena_sims"]),
+                seed=seed + it * 53,
+            )
+            anc_score = float(anc_res["win_score"])
+            est_elo = _score_to_elo(float(cur_anchor["elo"]), anc_score)
+            record["anchor_iter"] = int(cur_anchor["iteration"])
+            record["vs_anchor_score"] = round(anc_score, 4)
+            record["elo_estimate"] = round(est_elo, 1)
+
+            if it - int(cur_anchor["iteration"]) >= int(cfg["anchor_every"]):
+                new_a_file = f"anchor_iter_{it:04d}.pt"
+                torch.save({"model": ema_model.state_dict(), "preset": preset, "iteration": it}, ckpt_dir / new_a_file)
+                anchors.append({"iteration": it, "elo": round(est_elo, 1), "file": new_a_file})
+                anchors_path.write_text(json.dumps(anchors, indent=2), encoding="utf-8")
+                anchor_model.load_state_dict(ema_model.state_dict())
+
+            komi_probe = evaluate_opening_komi(ema_model, device, num_sims=32 if active_stage == "smoke" else 96)
             (run_dir / "opening_komi_probe.json").write_text(
+                json.dumps(komi_probe, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
+            (dash_dir / "opening_komi.json").write_text(
                 json.dumps(komi_probe, indent=2, ensure_ascii=False), encoding="utf-8"
             )
 
@@ -278,12 +485,48 @@ def run_pipeline(
 
         with metrics_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
+        all_metrics.append(record)
+
+        # Write dashboard_data bundle
+        komi_stats_path.write_text(json.dumps(komi_stats, indent=2, ensure_ascii=False), encoding="utf-8")
+        games_json_path.write_text(json.dumps(rolling_games, ensure_ascii=False), encoding="utf-8")
+        (dash_dir / "metrics.json").write_text(json.dumps(all_metrics, ensure_ascii=False), encoding="utf-8")
+        if not (dash_dir / "opening_komi.json").exists():
+            komi_probe = evaluate_opening_komi(ema_model, device, num_sims=32 if active_stage == "smoke" else 96)
+            (dash_dir / "opening_komi.json").write_text(
+                json.dumps(komi_probe, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
+
+        latest_elo = next((m["elo_estimate"] for m in reversed(all_metrics) if "elo_estimate" in m), 0.0)
+        latest_heur = next((m["vs_heur_score"] for m in reversed(all_metrics) if "vs_heur_score" in m), None)
+        summary = {
+            "run_name": run_name,
+            "preset": preset,
+            "n_params": n_params,
+            "mode": mode,
+            "stage": active_stage,
+            "iteration": it,
+            "max_iters": max_iters,
+            "total_games": int(komi_stats["total_games"]),
+            "elo_estimate": latest_elo,
+            "vs_heur_score": latest_heur,
+            "sp_evals_per_sec": record["sp_evals_per_sec"],
+            "sp_games_per_min": record["sp_games_per_min"],
+            "train_loss": record["train_loss"],
+            "policy_loss": record["policy_loss"],
+            "value_loss": record["value_loss"],
+            "avg_captures": record["avg_captures"],
+            "max_chain_seen": int(komi_stats["max_chain_seen"]),
+            "updated_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
+        }
+        (dash_dir / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
 
         print(
-            f"[Iter {it:03d}] evals/s={record['sp_evals_per_sec']} | "
+            f"[Iter {it:03d} | {active_stage}] evals/s={record['sp_evals_per_sec']} | "
             f"games/m={record['sp_games_per_min']} | "
             f"loss={record['train_loss']:.4f} (pol={record['policy_loss']:.4f}, val={record['value_loss']:.4f}) | "
-            f"vs_heur={record.get('vs_heur_score', '-')} | vs_best={record.get('vs_best_score', '-')}"
+            f"elo={record.get('elo_estimate', '-')} | vs_heur={record.get('vs_heur_score', '-')} | "
+            f"cap={record['avg_captures']} max_chain={record['max_chain_seen']}"
         )
 
         if github_repo and gh_token and ((it % max(1, sync_every) == 0) or (it == max_iters)):
@@ -293,14 +536,10 @@ def run_pipeline(
                 run_dir,
                 gh_token,
                 max_replay_shards=max_replay_shards,
+                dashboard_repo=dashboard_repo,
             )
-            print(f"[Iter {it:03d}] Synced checkpoints & metrics to GitHub ({github_repo} / run-{run_name})")
+            print(f"[Iter {it:03d}] Synced checkpoints, metrics & gh-pages dashboard ({github_repo} / run-{run_name})")
 
-    if not (run_dir / "opening_komi_probe.json").exists():
-        komi_probe = evaluate_opening_komi(ema_model, device, num_sims=32 if mode == "smoke" else 96)
-        (run_dir / "opening_komi_probe.json").write_text(
-            json.dumps(komi_probe, indent=2, ensure_ascii=False), encoding="utf-8"
-        )
     print(f"Finished pipeline run '{run_name}'. Metrics: {metrics_path}")
     return metrics_path
 
@@ -310,11 +549,17 @@ def main() -> None:
     parser.add_argument("--drive-dir", type=str, required=True, help="Local working root directory")
     parser.add_argument("--run-name", type=str, default="main_v1")
     parser.add_argument("--preset", type=str, default="main", choices=["tiny", "small", "main", "large"])
-    parser.add_argument("--mode", type=str, default="train", choices=["smoke", "train"])
+    parser.add_argument(
+        "--mode",
+        type=str,
+        default="auto",
+        choices=["smoke", "train", "stage1", "stage2", "stage3", "auto"],
+    )
     parser.add_argument("--max-iters", type=int, default=100)
-    parser.add_argument("--lr", type=float, default=3e-4)
+    parser.add_argument("--lr", type=float, default=None)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--github-repo", type=str, default="", help="Private repo owner/name for zero-click sync")
+    parser.add_argument("--dashboard-repo", type=str, default="", help="Optional repo owner/name for gh-pages dashboard")
     parser.add_argument("--sync-every", type=int, default=2)
     parser.add_argument("--sizes-per-iter", type=int, default=None)
     parser.add_argument("--num-concurrent", type=int, default=None)
@@ -334,6 +579,7 @@ def main() -> None:
         lr=args.lr,
         seed=args.seed,
         github_repo=args.github_repo,
+        dashboard_repo=args.dashboard_repo,
         sync_every=args.sync_every,
         sizes_per_iter=args.sizes_per_iter,
         num_concurrent=args.num_concurrent,

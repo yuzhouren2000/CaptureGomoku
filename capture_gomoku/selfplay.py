@@ -1,4 +1,4 @@
-"""Bucketed self-play data generation with variable board sizes and asymmetric reserves."""
+"""Bucketed self-play data generation with variable board sizes, asymmetric reserves, and game analytics."""
 
 from __future__ import annotations
 
@@ -10,6 +10,14 @@ import numpy as np
 import torch
 
 from .engine import HAS_CPP_ENGINE, make_async_nn_eval, run_selfplay_bucket
+from .game_py import (
+    BLACK,
+    WHITE,
+    TERM_BOARD_FULL,
+    TERM_MAX_PLIES,
+    TERM_RESERVE_EXHAUSTED,
+    TERM_WIPED_OUT,
+)
 
 
 # Board size sampling weights across 7..15 (odd sizes weighted 2x, even sizes 1x)
@@ -26,36 +34,44 @@ DEFAULT_SIZE_WEIGHTS: Dict[int, float] = {
 }
 
 
+def _komi_bucket_key(rb: int, rw: int) -> str:
+    d = rw - rb
+    if d == 0:
+        return "equal"
+    if 1 <= d <= 2:
+        return "w_plus_1_2"
+    if 3 <= d <= 5:
+        return "w_plus_3_5"
+    if -2 <= d <= -1:
+        return "b_plus_1_2"
+    if -5 <= d <= -3:
+        return "b_plus_3_5"
+    return "other"
+
+
 def sample_game_configs(
     num_games: int,
     seed: int = 0,
     allowed_sizes: Optional[List[int]] = None,
     sizes_per_iter: Optional[int] = None,
+    size_weights: Optional[Dict[int, float]] = None,
     min_reserve: int = 10,
     max_reserve: int = 60,
 ) -> Dict[int, List[Tuple[int, int]]]:
-    """Sample (board_size, init_rb, init_rw) configs grouped by board size.
-
-    If `sizes_per_iter` is set (< len(allowed_sizes)), first sample up to `sizes_per_iter`
-    board sizes for this iteration so each bucket stays large for maximum GPU batch efficiency.
-
-    Reserve distribution (user-confirmed):
-      - 75% equal reserves: R_B == R_W in [min_reserve, max_reserve]
-      - 20% small/medium komi diff: |R_B - R_W| in [1, 8] (for first-mover advantage / komi calibration)
-      - 5% wide independent asymmetric reserves in [min_reserve, max_reserve]
-    """
+    """Sample (board_size, init_rb, init_rw) configs grouped by board size."""
     rng = np.random.default_rng(seed)
+    wmap = size_weights if size_weights is not None else DEFAULT_SIZE_WEIGHTS
     if allowed_sizes is None:
-        sizes = list(DEFAULT_SIZE_WEIGHTS.keys())
-        weights = np.array([DEFAULT_SIZE_WEIGHTS[s] for s in sizes], dtype=np.float64)
+        sizes = list(wmap.keys())
+        weights = np.array([wmap[s] for s in sizes], dtype=np.float64)
     else:
         sizes = list(allowed_sizes)
-        weights = np.array([DEFAULT_SIZE_WEIGHTS.get(s, 1.0) for s in sizes], dtype=np.float64)
+        weights = np.array([wmap.get(s, 1.0) for s in sizes], dtype=np.float64)
     weights /= weights.sum()
 
     if sizes_per_iter is not None and 0 < sizes_per_iter < len(sizes):
         active_sizes = rng.choice(sizes, size=sizes_per_iter, replace=False, p=weights)
-        active_w = np.array([DEFAULT_SIZE_WEIGHTS.get(int(s), 1.0) for s in active_sizes], dtype=np.float64)
+        active_w = np.array([wmap.get(int(s), 1.0) for s in active_sizes], dtype=np.float64)
         active_w /= active_w.sum()
     else:
         active_sizes = sizes
@@ -102,13 +118,16 @@ def generate_selfplay_iteration(
     full_prob: float = 0.25,
     num_concurrent: int = 96,
     parallel_leaves: int = 4,
+    temp_moves: int = 20,
+    late_temp: float = 0.15,
     allowed_sizes: Optional[List[int]] = None,
     sizes_per_iter: Optional[int] = 2,
+    size_weights: Optional[Dict[int, float]] = None,
     compile_mode: str = "none",
     use_async: bool = True,
     seed: int = 42,
 ) -> Dict[str, object]:
-    """Run bucketed self-play for one iteration and save compressed .npz shards."""
+    """Run bucketed self-play for one iteration, save compressed .npz shards, and return analytics."""
     out_dir.mkdir(parents=True, exist_ok=True)
     t0 = time.perf_counter()
 
@@ -123,6 +142,7 @@ def generate_selfplay_iteration(
         seed=seed + iteration * 1009,
         allowed_sizes=allowed_sizes,
         sizes_per_iter=sizes_per_iter,
+        size_weights=size_weights,
     )
 
     total_games = 0
@@ -134,6 +154,13 @@ def generate_selfplay_iteration(
     draws = 0
     weighted_plies = 0.0
     shard_paths: List[str] = []
+
+    term_counts = {"wiped_out": 0, "reserve_exhausted": 0, "board_full": 0, "max_plies": 0}
+    total_captures = 0
+    sum_max_chain = 0
+    max_chain_seen = 0
+    komi_buckets: Dict[str, Dict[str, int]] = {}
+    sample_replays: List[Dict[str, object]] = []
 
     for idx, (n, configs) in enumerate(sorted(buckets.items())):
         rb_list = [c[0] for c in configs]
@@ -147,6 +174,8 @@ def generate_selfplay_iteration(
             full_sims=full_sims,
             fast_sims=fast_sims,
             full_prob=full_prob,
+            temp_moves=temp_moves,
+            late_temp=late_temp,
             parallel_leaves=parallel_leaves,
             seed=seed + iteration * 1009 + n * 37 + idx,
             launch_fn=launch_fn,
@@ -162,6 +191,40 @@ def generate_selfplay_iteration(
         white_wins += int(res["white_wins"])
         draws += int(res["draws"])
         weighted_plies += float(res["avg_plies"]) * g
+
+        for gs in res.get("game_summaries", []):
+            tr = int(gs["term_reason"])
+            if tr == TERM_WIPED_OUT:
+                term_counts["wiped_out"] += 1
+            elif tr == TERM_RESERVE_EXHAUSTED:
+                term_counts["reserve_exhausted"] += 1
+            elif tr == TERM_BOARD_FULL:
+                term_counts["board_full"] += 1
+            elif tr == TERM_MAX_PLIES:
+                term_counts["max_plies"] += 1
+
+            cap = int(gs["captures"])
+            mc = int(gs["max_chain"])
+            total_captures += cap
+            sum_max_chain += mc
+            if mc > max_chain_seen:
+                max_chain_seen = mc
+
+            kb_key = f"{int(gs['n'])}x{int(gs['n'])}|{ _komi_bucket_key(int(gs['rb']), int(gs['rw'])) }"
+            kb = komi_buckets.setdefault(kb_key, {"games": 0, "black_wins": 0, "white_wins": 0, "draws": 0})
+            kb["games"] += 1
+            w = int(gs["winner"])
+            if w == BLACK:
+                kb["black_wins"] += 1
+            elif w == WHITE:
+                kb["white_wins"] += 1
+            else:
+                kb["draws"] += 1
+
+        for rep in res.get("sample_replays", []):
+            r_copy = dict(rep)
+            r_copy["iteration"] = iteration
+            sample_replays.append(r_copy)
 
         if m > 0:
             tp = res["train_policy"]
@@ -192,6 +255,12 @@ def generate_selfplay_iteration(
         "white_wins": white_wins,
         "draws": draws,
         "avg_plies": weighted_plies / max(1, total_games),
+        "term_counts": term_counts,
+        "avg_captures": total_captures / max(1, total_games),
+        "avg_max_chain": sum_max_chain / max(1, total_games),
+        "max_chain_seen": max_chain_seen,
+        "komi_buckets": komi_buckets,
+        "sample_replays": sample_replays,
         "elapsed_sec": elapsed,
         "evals_per_sec": total_nn_evals / elapsed,
         "games_per_min": total_games / (elapsed / 60.0),

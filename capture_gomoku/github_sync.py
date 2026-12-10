@@ -186,18 +186,31 @@ def sync_upload_run(
     run_dir: Path,
     token: str,
     max_replay_shards: int = 80,
+    dashboard_repo: str = "",
 ) -> None:
-    """Upload checkpoints, metrics, and recent replay shards to GitHub Release + log branch."""
+    """Upload checkpoints, anchors, metrics, replay shards, and live gh-pages dashboard JSONs."""
     tag = f"run-{run_name}"
     release = ensure_release(repo, tag, token)
 
     ckpt_dir = run_dir / "checkpoints"
-    for name, path in [
+    upload_pairs = [
         ("latest.pt", ckpt_dir / "latest.pt"),
         ("best.pt", ckpt_dir / "best.pt"),
+        ("anchors.json", run_dir / "anchors.json"),
         ("metrics.jsonl", run_dir / "metrics.jsonl"),
         ("opening_komi_probe.json", run_dir / "opening_komi_probe.json"),
-    ]:
+    ]
+    anchors_path = run_dir / "anchors.json"
+    if anchors_path.exists():
+        try:
+            anchors_list = json.loads(anchors_path.read_text(encoding="utf-8"))
+            if anchors_list:
+                latest_anchor_name = str(anchors_list[-1]["file"])
+                upload_pairs.append((latest_anchor_name, ckpt_dir / latest_anchor_name))
+        except Exception:
+            pass
+
+    for name, path in upload_pairs:
         if path.exists():
             upload_asset(repo, release, path, name, token)
 
@@ -213,7 +226,6 @@ def sync_upload_run(
         upload_asset(repo, release, tar_path, "replay_recent.tar.gz", token)
         tar_path.unlink(missing_ok=True)
 
-    # Refresh release object not needed; also push tiny metrics to logs/<run_name> branch
     log_branch = f"logs/{run_name}"
     _push_log_file_to_branch(
         repo, log_branch, f"runs/{run_name}/metrics.jsonl", run_dir / "metrics.jsonl", token,
@@ -224,6 +236,17 @@ def sync_upload_run(
         f"Update komi probe for {run_name}",
     )
 
+    dash_repo = dashboard_repo.strip() if dashboard_repo.strip() else repo
+    dash_dir = run_dir / "dashboard_data"
+    if dash_dir.exists():
+        for fname in ("summary.json", "metrics.json", "opening_komi.json", "games.json", "komi_stats.json"):
+            fpath = dash_dir / fname
+            if fpath.exists():
+                _push_log_file_to_branch(
+                    dash_repo, "gh-pages", f"data/{fname}", fpath, token,
+                    f"Update dashboard data/{fname} ({run_name})",
+                )
+
 
 def sync_restore_run(
     repo: str,
@@ -231,7 +254,7 @@ def sync_restore_run(
     run_dir: Path,
     token: str,
 ) -> bool:
-    """Restore latest checkpoint, metrics, and recent replay shards from GitHub Release."""
+    """Restore latest checkpoint, anchors, metrics, and recent replay shards from GitHub Release."""
     tag = f"run-{run_name}"
     url = f"https://api.github.com/repos/{repo}/releases/tags/{urllib.parse.quote(tag)}"
     status, body = _api_request(url, token, method="GET")
@@ -241,12 +264,23 @@ def sync_restore_run(
 
     ckpt_dir = run_dir / "checkpoints"
     replay_dir = run_dir / "replay"
+    dash_dir = run_dir / "dashboard_data"
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     replay_dir.mkdir(parents=True, exist_ok=True)
+    dash_dir.mkdir(parents=True, exist_ok=True)
 
     got_latest = download_asset(repo, release, "latest.pt", ckpt_dir / "latest.pt", token)
     download_asset(repo, release, "best.pt", ckpt_dir / "best.pt", token)
     download_asset(repo, release, "metrics.jsonl", run_dir / "metrics.jsonl", token)
+    download_asset(repo, release, "opening_komi_probe.json", run_dir / "opening_komi_probe.json", token)
+    if download_asset(repo, release, "anchors.json", run_dir / "anchors.json", token):
+        try:
+            anchors_list = json.loads((run_dir / "anchors.json").read_text(encoding="utf-8"))
+            if anchors_list:
+                fname = str(anchors_list[-1]["file"])
+                download_asset(repo, release, fname, ckpt_dir / fname, token)
+        except Exception:
+            pass
     tar_path = run_dir / "replay_recent.tar.gz"
     if download_asset(repo, release, "replay_recent.tar.gz", tar_path, token):
         with tarfile.open(tar_path, "r:gz") as tf:

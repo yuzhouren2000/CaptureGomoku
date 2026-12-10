@@ -14,6 +14,12 @@ PHASE_PLACE = 0
 PHASE_CHOOSE_LINE = 1
 PHASE_REMOVE = 2
 
+TERM_NONE = 0
+TERM_WIPED_OUT = 1
+TERM_RESERVE_EXHAUSTED = 2
+TERM_BOARD_FULL = 3
+TERM_MAX_PLIES = 4
+
 NUM_SPATIAL_CHANNELS = 14
 NUM_GLOBAL_FEATURES = 24
 NUM_LINE_ACTIONS = 20  # 4 axes * 5 offsets
@@ -117,9 +123,12 @@ class CaptureGomokuState:
         "candidate_lines_mask",
         "is_bonus_move",
         "chain_length",
+        "total_captures",
+        "max_chain",
         "ply",
         "done",
         "winner",
+        "term_reason",
     )
 
     def __init__(
@@ -150,9 +159,12 @@ class CaptureGomokuState:
         self.candidate_lines_mask = 0
         self.is_bonus_move = False
         self.chain_length = 0
+        self.total_captures = 0
+        self.max_chain = 0
         self.ply = 0
         self.done = False
         self.winner = EMPTY
+        self.term_reason = TERM_NONE
 
     def clone(self) -> "CaptureGomokuState":
         s = CaptureGomokuState.__new__(CaptureGomokuState)
@@ -171,9 +183,12 @@ class CaptureGomokuState:
         s.candidate_lines_mask = self.candidate_lines_mask
         s.is_bonus_move = self.is_bonus_move
         s.chain_length = self.chain_length
+        s.total_captures = self.total_captures
+        s.max_chain = self.max_chain
         s.ply = self.ply
         s.done = self.done
         s.winner = self.winner
+        s.term_reason = self.term_reason
         return s
 
     @property
@@ -231,6 +246,7 @@ class CaptureGomokuState:
         self._set_reserve(me, self._get_reserve(me) + 5)
         self.empty_count += 5
         self.candidate_lines_mask = 0
+        self.total_captures += 1
 
         if self._get_on_board(opp) > 0:
             self.phase = PHASE_REMOVE
@@ -241,10 +257,13 @@ class CaptureGomokuState:
             if self._get_on_board(opp) + self._get_reserve(opp) == 0:
                 self.done = True
                 self.winner = me
+                self.term_reason = TERM_WIPED_OUT
             else:
                 self.phase = PHASE_PLACE
                 self.is_bonus_move = True
                 self.chain_length += 1
+                if self.chain_length > self.max_chain:
+                    self.max_chain = self.chain_length
 
     def legal_actions(self) -> List[int]:
         if self.done:
@@ -326,8 +345,10 @@ class CaptureGomokuState:
                 if self._get_reserve(opp) + self._get_on_board(opp) == 0:
                     self.done = True
                     self.winner = me
+                    self.term_reason = TERM_WIPED_OUT
                 elif self.empty_count == 0:
                     self.done = True
+                    self.term_reason = TERM_BOARD_FULL
                     if self.reserve_black > self.reserve_white:
                         self.winner = BLACK
                     elif self.reserve_white > self.reserve_black:
@@ -337,6 +358,7 @@ class CaptureGomokuState:
                 elif self._get_reserve(opp) == 0:
                     self.done = True
                     self.winner = me
+                    self.term_reason = TERM_RESERVE_EXHAUSTED
             else:
                 self.candidate_lines_mask = cmask
                 if cmask.bit_count() == 1:
@@ -366,10 +388,13 @@ class CaptureGomokuState:
             if self._get_on_board(opp) + self._get_reserve(opp) == 0:
                 self.done = True
                 self.winner = me
+                self.term_reason = TERM_WIPED_OUT
             else:
                 self.phase = PHASE_PLACE
                 self.is_bonus_move = True
                 self.chain_length += 1
+                if self.chain_length > self.max_chain:
+                    self.max_chain = self.chain_length
             return
 
         raise RuntimeError(f"Unknown phase {self.phase}")

@@ -14,6 +14,7 @@ from .game_py import (
     NUM_GLOBAL_FEATURES,
     NUM_LINE_ACTIONS,
     NUM_SPATIAL_CHANNELS,
+    TERM_MAX_PLIES,
     CaptureGomokuState,
 )
 
@@ -512,6 +513,8 @@ def run_selfplay_bucket(
     white_wins = 0
     draws = 0
     total_plies = 0
+    game_summaries: List[Dict[str, object]] = []
+    sample_replays: List[Dict[str, object]] = []
 
     def counting_eval(sp, gf, ph, lp):
         nonlocal total_nn_evals
@@ -521,6 +524,7 @@ def run_selfplay_bucket(
     for rb, rw in zip(init_rb_list, init_rw_list):
         state = CaptureGomokuState(n, rb, rw)
         ep_samples = []
+        ep_moves: List[int] = []
         while not state.done and state.ply < max_plies:
             legal = state.legal_actions()
             if not legal:
@@ -528,6 +532,7 @@ def run_selfplay_bucket(
                 state.winner = -state.to_play
                 break
             if len(legal) == 1:
+                ep_moves.append(int(legal[0]))
                 state.step(legal[0])
                 continue
             is_full = float(rng.random()) < full_prob
@@ -546,9 +551,11 @@ def run_selfplay_bucket(
             )
             sp, gf = state.encode_features()
             ep_samples.append((sp, gf, pi, state.to_play, state.ply, state.last_place_idx, state.phase, root_q, 1 if is_full else 0))
+            ep_moves.append(int(action))
             state.step(action)
 
         winner = state.winner if state.done else EMPTY
+        term_reason = state.term_reason if state.done else TERM_MAX_PLIES
         b_tot = state.total_stones(BLACK)
         w_tot = state.total_stones(-BLACK)
         t_plies = state.ply
@@ -560,6 +567,22 @@ def run_selfplay_bucket(
             white_wins += 1
         else:
             draws += 1
+
+        gsum = {
+            "n": n,
+            "rb": rb,
+            "rw": rw,
+            "winner": int(winner),
+            "plies": int(t_plies),
+            "term_reason": int(term_reason),
+            "captures": int(state.total_captures),
+            "max_chain": int(state.max_chain),
+        }
+        game_summaries.append(gsum)
+        if len(sample_replays) < 4:
+            rep = dict(gsum)
+            rep["moves"] = ep_moves
+            sample_replays.append(rep)
 
         ep_len = len(ep_samples)
         for i_s, (sp, gf, pi, to_play, ply, lp, ph, rq, tp) in enumerate(ep_samples):
@@ -602,6 +625,8 @@ def run_selfplay_bucket(
             "white_wins": white_wins,
             "draws": draws,
             "avg_plies": total_plies / max(1, total_games),
+            "game_summaries": game_summaries,
+            "sample_replays": sample_replays,
         }
 
     return {
@@ -620,6 +645,8 @@ def run_selfplay_bucket(
         "white_wins": white_wins,
         "draws": draws,
         "avg_plies": total_plies / max(1, total_games),
+        "game_summaries": game_summaries,
+        "sample_replays": sample_replays,
     }
 
 
