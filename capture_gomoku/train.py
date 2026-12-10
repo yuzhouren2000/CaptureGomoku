@@ -1,0 +1,272 @@
+"""Replay buffer dataset, D4 symmetry augmentation, and KataGo-style multi-head trainer."""
+
+from __future__ import annotations
+
+import copy
+import time
+from pathlib import Path
+from typing import Dict, List, Optional, Tuple
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from .game_py import (
+    NUM_GLOBAL_FEATURES,
+    NUM_LINE_ACTIONS,
+    NUM_SPATIAL_CHANNELS,
+    PHASE_CHOOSE_LINE,
+    PHASE_PLACE,
+    PHASE_REMOVE,
+    d4_transform_array,
+    d4_transform_coord,
+    d4_transform_policy,
+)
+
+
+class ReplayBuffer:
+    """In-memory rolling window over .npz self-play shards supporting variable board sizes."""
+
+    def __init__(self, max_samples: int = 250_000) -> None:
+        self.max_samples = int(max_samples)
+        self.records: List[Dict[str, np.ndarray]] = []
+        self.total_samples = 0
+
+    def load_from_dir(self, replay_dir: Path, max_shards: int = 200) -> int:
+        if not replay_dir.exists():
+            return 0
+        files = sorted(replay_dir.glob("iter_*.npz"))
+        if max_shards > 0 and len(files) > max_shards:
+            files = files[-max_shards:]
+
+        self.records.clear()
+        self.total_samples = 0
+        # Load newest first so we respect max_samples budget cleanly
+        loaded_blocks: List[Dict[str, np.ndarray]] = []
+        acc = 0
+        for fp in reversed(files):
+            with np.load(fp) as data:
+                n = int(data["n"])
+                m = int(data["values"].shape[0])
+                if m == 0:
+                    continue
+                rec = {
+                    "n": np.int32(n),
+                    "spatial": data["spatial"],
+                    "global_feats": data["global_feats"],
+                    "policies": data["policies"],
+                    "values": data["values"],
+                    "aux_targets": data["aux_targets"],
+                    "last_place_idx": data["last_place_idx"],
+                    "phases": data["phases"],
+                    "train_policy": data["train_policy"],
+                }
+                loaded_blocks.append(rec)
+                acc += m
+                if acc >= self.max_samples:
+                    break
+        loaded_blocks.reverse()
+        self.records = loaded_blocks
+        self.total_samples = acc
+        return self.total_samples
+
+    def sample_batch(
+        self,
+        batch_size: int,
+        rng: np.random.Generator,
+        augment_d4: bool = True,
+    ) -> Dict[str, torch.Tensor]:
+        if not self.records:
+            raise RuntimeError("ReplayBuffer is empty")
+
+        counts = np.array([int(r["values"].shape[0]) for r in self.records], dtype=np.float64)
+        probs = counts / counts.sum()
+        rec_indices = rng.choice(len(self.records), size=batch_size, p=probs)
+
+        chosen_n = [int(self.records[ri]["n"]) for ri in rec_indices]
+        max_n = max(chosen_n)
+
+        sp_batch = np.zeros((batch_size, NUM_SPATIAL_CHANNELS, max_n, max_n), dtype=np.float32)
+        mask_batch = np.zeros((batch_size, 1, max_n, max_n), dtype=np.float32)
+        gf_batch = np.zeros((batch_size, NUM_GLOBAL_FEATURES), dtype=np.float32)
+        pi_sp_batch = np.zeros((batch_size, max_n * max_n), dtype=np.float32)
+        pi_line_batch = np.zeros((batch_size, NUM_LINE_ACTIONS), dtype=np.float32)
+        val_batch = np.zeros((batch_size,), dtype=np.float32)
+        aux_batch = np.zeros((batch_size, 2), dtype=np.float32)
+        lp_batch = np.full((batch_size,), -1, dtype=np.int64)
+        ph_batch = np.zeros((batch_size,), dtype=np.int64)
+        tp_batch = np.zeros((batch_size,), dtype=np.float32)
+
+        for b_i, ri in enumerate(rec_indices):
+            rec = self.records[ri]
+            n = int(rec["n"])
+            nn = n * n
+            si = int(rng.integers(0, rec["values"].shape[0]))
+            t = int(rng.integers(0, 8)) if augment_d4 else 0
+
+            sp = rec["spatial"][si].astype(np.float32)
+            pi = rec["policies"][si].astype(np.float32)
+            lp = int(rec["last_place_idx"][si])
+
+            if t != 0:
+                sp = d4_transform_array(sp, t)
+                pi = d4_transform_policy(pi, n, t)
+                if lp >= 0:
+                    r0, c0 = divmod(lp, n)
+                    r1, c1 = d4_transform_coord(r0, c0, n, t)
+                    lp_padded = r1 * max_n + c1
+                else:
+                    lp_padded = -1
+            else:
+                if lp >= 0:
+                    r0, c0 = divmod(lp, n)
+                    lp_padded = r0 * max_n + c0
+                else:
+                    lp_padded = -1
+
+            sp_batch[b_i, :, :n, :n] = sp
+            mask_batch[b_i, 0, :n, :n] = 1.0
+            gf_batch[b_i] = rec["global_feats"][si]
+
+            pi_sp_grid = np.zeros((max_n, max_n), dtype=np.float32)
+            pi_sp_grid[:n, :n] = pi[:nn].reshape(n, n)
+            pi_sp_batch[b_i] = pi_sp_grid.reshape(max_n * max_n)
+            pi_line_batch[b_i] = pi[nn:]
+
+            val_batch[b_i] = float(rec["values"][si])
+            aux_batch[b_i] = rec["aux_targets"][si]
+            lp_batch[b_i] = lp_padded
+            ph_batch[b_i] = int(rec["phases"][si])
+            tp_batch[b_i] = float(rec["train_policy"][si])
+
+        return {
+            "spatial": torch.from_numpy(sp_batch),
+            "board_mask": torch.from_numpy(mask_batch),
+            "global_feats": torch.from_numpy(gf_batch),
+            "pi_spatial": torch.from_numpy(pi_sp_batch),
+            "pi_line": torch.from_numpy(pi_line_batch),
+            "values": torch.from_numpy(val_batch),
+            "aux_targets": torch.from_numpy(aux_batch),
+            "last_place_idx": torch.from_numpy(lp_batch),
+            "phases": torch.from_numpy(ph_batch),
+            "train_policy": torch.from_numpy(tp_batch),
+        }
+
+
+def update_ema(ema_model: nn.Module, model: nn.Module, step: int, max_decay: float = 0.995) -> None:
+    decay = min(max_decay, (1.0 + step) / (10.0 + step))
+    with torch.no_grad():
+        for ema_p, p in zip(ema_model.parameters(), model.parameters()):
+            ema_p.data.mul_(decay).add_(p.data, alpha=1.0 - decay)
+
+
+def train_steps(
+    model: nn.Module,
+    ema_model: nn.Module,
+    optimizer: torch.optim.Optimizer,
+    buffer: ReplayBuffer,
+    device: torch.device,
+    num_steps: int = 200,
+    batch_size: int = 256,
+    global_step: int = 0,
+    seed: int = 42,
+    grad_clip: float = 1.0,
+) -> Tuple[Dict[str, float], int]:
+    """Run `num_steps` gradient updates and update EMA weights."""
+    model.train()
+    rng = np.random.default_rng(seed + global_step)
+
+    amp_enabled = device.type == "cuda"
+    amp_dtype = torch.bfloat16 if (amp_enabled and torch.cuda.is_bf16_supported()) else torch.float16
+    use_scaler = amp_enabled and (amp_dtype == torch.float16)
+    scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
+
+    t0 = time.perf_counter()
+    tot_loss = 0.0
+    tot_pol = 0.0
+    tot_val = 0.0
+    tot_aux = 0.0
+
+    for s in range(num_steps):
+        batch = buffer.sample_batch(batch_size=batch_size, rng=rng, augment_d4=True)
+        spatial = batch["spatial"].to(device, non_blocking=True)
+        board_mask = batch["board_mask"].to(device, non_blocking=True)
+        global_feats = batch["global_feats"].to(device, non_blocking=True)
+        pi_spatial = batch["pi_spatial"].to(device, non_blocking=True)
+        pi_line = batch["pi_line"].to(device, non_blocking=True)
+        values = batch["values"].to(device, non_blocking=True)
+        aux_targets = batch["aux_targets"].to(device, non_blocking=True)
+        last_place_idx = batch["last_place_idx"].to(device, non_blocking=True)
+        phases = batch["phases"].to(device, non_blocking=True)
+        train_policy = batch["train_policy"].to(device, non_blocking=True)
+
+        optimizer.zero_grad(set_to_none=True)
+        with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=amp_enabled):
+            out = model(
+                spatial,
+                global_feats,
+                board_mask=board_mask,
+                last_place_idx=last_place_idx,
+            )
+
+        # Compute exact losses in fp32
+        mask_flat = board_mask.reshape(spatial.shape[0], -1) > 0.5
+        place_logits = out["place_logits"].float().masked_fill(~mask_flat, -1e9)
+        remove_logits = out["remove_logits"].float().masked_fill(~mask_flat, -1e9)
+        line_logits = out["line_logits"].float()
+
+        place_logp = torch.where(mask_flat, F.log_softmax(place_logits, dim=-1), 0.0)
+        remove_logp = torch.where(mask_flat, F.log_softmax(remove_logits, dim=-1), 0.0)
+        line_logp = F.log_softmax(line_logits, dim=-1)
+
+        ce_place = -(pi_spatial * place_logp).sum(dim=-1)
+        ce_remove = -(pi_spatial * remove_logp).sum(dim=-1)
+        ce_line = -(pi_line * line_logp).sum(dim=-1)
+
+        ce_sample = torch.where(
+            phases == PHASE_PLACE,
+            ce_place,
+            torch.where(phases == PHASE_REMOVE, ce_remove, ce_line),
+        )
+        pol_denom = train_policy.sum().clamp(min=1.0)
+        policy_loss = (ce_sample * train_policy).sum() / pol_denom
+
+        v_target = 0.5 * (values + 1.0)
+        value_loss = F.binary_cross_entropy_with_logits(out["value_logit"].float(), v_target)
+
+        aux_pred = out["aux_pred"].float()
+        aux_diff_loss = F.smooth_l1_loss(aux_pred[:, 0], aux_targets[:, 0])
+        aux_ply_loss = F.smooth_l1_loss(aux_pred[:, 1], aux_targets[:, 1])
+        aux_loss = 0.15 * aux_diff_loss + 0.05 * aux_ply_loss
+
+        loss = policy_loss + 1.5 * value_loss + aux_loss
+
+        if use_scaler:
+            scaler.scale(loss).backward()
+            scaler.unscale_(optimizer)
+            torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+            scaler.step(optimizer)
+            scaler.update()
+        else:
+            loss.backward()
+            torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+            optimizer.step()
+
+        global_step += 1
+        update_ema(ema_model, model, global_step)
+
+        tot_loss += float(loss.detach())
+        tot_pol += float(policy_loss.detach())
+        tot_val += float(value_loss.detach())
+        tot_aux += float(aux_loss.detach())
+
+    elapsed = max(1e-6, time.perf_counter() - t0)
+    denom = max(1, num_steps)
+    return {
+        "train_loss": tot_loss / denom,
+        "policy_loss": tot_pol / denom,
+        "value_loss": tot_val / denom,
+        "aux_loss": tot_aux / denom,
+        "train_sec": elapsed,
+        "samples_per_sec": (num_steps * batch_size) / elapsed,
+    }, global_step

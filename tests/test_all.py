@@ -1,0 +1,412 @@
+"""Comprehensive verification suite for CaptureGomoku."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+import numpy as np
+import torch
+
+from capture_gomoku import (
+    BLACK,
+    WHITE,
+    EMPTY,
+    PHASE_PLACE,
+    PHASE_CHOOSE_LINE,
+    PHASE_REMOVE,
+    NUM_LINE_ACTIONS,
+    LINE_D4_PERM,
+    CaptureGomokuState,
+    HeuristicPlayer,
+    d4_transform_array,
+    d4_transform_coord,
+    d4_transform_policy,
+)
+from capture_gomoku.engine import HAS_CPP_ENGINE, PySearchTree
+from capture_gomoku.model import CaptureGomokuNet
+from capture_gomoku.pipeline import run_pipeline
+
+
+class TestRules(unittest.TestCase):
+    def test_single_five_and_remove(self) -> None:
+        s = CaptureGomokuState(9, 20, 20)
+        # Black at (4,0..3), White at (0,0..3)
+        for i in range(4):
+            s.step(4 * 9 + i)  # B
+            s.step(0 * 9 + i)  # W
+        self.assertEqual(s.phase, PHASE_PLACE)
+        self.assertEqual(s.to_play, BLACK)
+        self.assertEqual(s.reserve_black, 16)
+        self.assertEqual(s.on_board_black, 4)
+
+        # Black places (4,4) -> 5 in a row, auto-resolves single line, enters REMOVE
+        s.step(4 * 9 + 4)
+        self.assertFalse(s.done)
+        self.assertEqual(s.to_play, BLACK)
+        self.assertEqual(s.phase, PHASE_REMOVE)
+        self.assertEqual(s.on_board_black, 0)
+        self.assertEqual(s.reserve_black, 20)
+
+        # Black removes White (0, 2) -> enters bonus PLACE for Black
+        s.step(0 * 9 + 2)
+        self.assertFalse(s.done)
+        self.assertEqual(s.to_play, BLACK)
+        self.assertEqual(s.phase, PHASE_PLACE)
+        self.assertTrue(s.is_bonus_move)
+        self.assertEqual(s.chain_length, 1)
+        self.assertEqual(s.on_board_white, 3)
+        self.assertEqual(s.reserve_white, 16)
+
+    def test_six_in_a_row_leaves_extra_stone(self) -> None:
+        s = CaptureGomokuState(9, 20, 20)
+        # Black builds (4,0),(4,1),(4,2) and (4,4),(4,5) using White moves elsewhere
+        pts_b = [(4, 0), (4, 1), (4, 2), (4, 4), (4, 5)]
+        pts_w = [(0, 0), (0, 1), (0, 2), (0, 3), (1, 0)]
+        for (br, bc), (wr, wc) in zip(pts_b, pts_w):
+            s.step(br * 9 + bc)
+            s.step(wr * 9 + wc)
+        # Black bridges at (4,3) -> 6-in-a-row!
+        s.step(4 * 9 + 3)
+        self.assertEqual(s.phase, PHASE_CHOOSE_LINE)
+        legal = s.legal_actions()
+        # Should have exactly 2 windows along horizontal axis 0: offset=2 ((4,1..5)) and offset=3 ((4,0..4))
+        self.assertEqual(len(legal), 2)
+        # Choose window (4,0..4) (axis=0, offset=3) -> (4,5) stays on board!
+        self.step_choice = 9 * 9 + 0 * 5 + 3
+        self.assertIn(self.step_choice, legal)
+        s.step(self.step_choice)
+        self.assertEqual(s.phase, PHASE_REMOVE)
+        self.assertEqual(s.on_board_black, 1)
+        self.assertEqual(s.board[4 * 9 + 5], BLACK)
+
+    def test_multi_line_intersection_resolves_only_one(self) -> None:
+        s = CaptureGomokuState(9, 25, 25)
+        pts_b = [
+            (4, 0), (4, 1), (4, 2), (4, 3),
+            (0, 4), (1, 4), (2, 4), (3, 4),
+        ]
+        pts_w = [
+            (0, 0), (0, 1), (0, 2), (0, 3),
+            (1, 0), (1, 1), (1, 2), (1, 3),
+        ]
+        for (br, bc), (wr, wc) in zip(pts_b, pts_w):
+            s.step(br * 9 + bc)
+            s.step(wr * 9 + wc)
+        # Black plays (4,4) -> horizontal + vertical 5-in-a-row simultaneously!
+        s.step(4 * 9 + 4)
+        self.assertEqual(s.phase, PHASE_CHOOSE_LINE)
+        legal = s.legal_actions()
+        self.assertEqual(len(legal), 2)
+        nn = 81
+        # Choose horizontal (axis 0, offset 4)
+        s.step(nn + 0 * 5 + 4)
+        self.assertEqual(s.phase, PHASE_REMOVE)
+        # Vertical 4 stones remain on board!
+        self.assertEqual(s.on_board_black, 4)
+        for r in range(4):
+            self.assertEqual(s.board[r * 9 + 4], BLACK)
+
+    def test_reserve_one_saved_by_forming_five(self) -> None:
+        s = CaptureGomokuState(7, 5, 5)
+        for i in range(4):
+            s.step(3 * 7 + i)  # B
+            s.step(0 * 7 + i)  # W
+        self.assertEqual(s.reserve_black, 1)
+        # Black places final reserve stone to complete 5!
+        s.step(3 * 7 + 4)
+        self.assertFalse(s.done)
+        self.assertEqual(s.reserve_black, 5)
+        self.assertEqual(s.phase, PHASE_REMOVE)
+
+    def test_opp_zero_on_board_removes_reserve_and_wins_at_zero(self) -> None:
+        s = CaptureGomokuState(7, 10, 2)
+        # Setup a state where White has 0 on board and 2 in reserve
+        s.board[3 * 7 + 0] = BLACK
+        s.board[3 * 7 + 1] = BLACK
+        s.board[3 * 7 + 2] = BLACK
+        s.board[3 * 7 + 3] = BLACK
+        s.on_board_black = 4
+        s.reserve_black = 6
+        s.on_board_white = 0
+        s.reserve_white = 2
+        s.empty_count = 49 - 4
+
+        # Black forms 5 -> White has 0 on board -> deducts 1 reserve -> reserve_white=1 -> bonus PLACE
+        s.step(3 * 7 + 4)
+        self.assertFalse(s.done)
+        self.assertEqual(s.reserve_white, 1)
+        self.assertEqual(s.phase, PHASE_PLACE)
+        self.assertTrue(s.is_bonus_move)
+
+        # Black places again (doesn't form 5), passing turn to White (reserve=1)
+        s.step(2 * 7 + 0)
+        self.assertFalse(s.done)
+        self.assertEqual(s.to_play, WHITE)
+        # White places final reserve stone (no 5) -> turn passes to Black
+        s.step(0 * 7 + 0)
+        self.assertFalse(s.done)
+        # Now White has 1 on board, 0 in reserve. Black plays a non-capturing move -> White has 0 reserve on turn -> Black wins!
+        s.step(2 * 7 + 1)
+        self.assertTrue(s.done)
+        self.assertEqual(s.winner, BLACK)
+
+    def test_opp_zero_total_immediate_win(self) -> None:
+        s = CaptureGomokuState(7, 10, 1)
+        s.board[3 * 7 + 0] = BLACK
+        s.board[3 * 7 + 1] = BLACK
+        s.board[3 * 7 + 2] = BLACK
+        s.board[3 * 7 + 3] = BLACK
+        s.board[0 * 7 + 0] = WHITE
+        s.on_board_black = 4
+        s.reserve_black = 6
+        s.on_board_white = 1
+        s.reserve_white = 0
+        s.empty_count = 49 - 5
+
+        s.step(3 * 7 + 4)
+        self.assertEqual(s.phase, PHASE_REMOVE)
+        s.step(0 * 7 + 0)
+        self.assertTrue(s.done)
+        self.assertEqual(s.winner, BLACK)
+
+    def test_full_board_reserve_comparison(self) -> None:
+        for rb_rem, rw_rem, expected_winner in [(3, 1, BLACK), (1, 4, WHITE), (2, 2, EMPTY)]:
+            s = CaptureGomokuState(5, 20, 20)
+            # Fill all cells except (4,4) with checkerboard-like pattern that has no 5-in-a-row
+            b_cnt = 0
+            w_cnt = 0
+            for r in range(5):
+                for c in range(5):
+                    if r == 4 and c == 4:
+                        continue
+                    # Pattern preventing 5-in-a-row: alternate every 2 cells with row parity shift
+                    color = BLACK if ((r + (c // 2)) % 2 == 0) else WHITE
+                    s.board[r * 5 + c] = color
+                    if color == BLACK:
+                        b_cnt += 1
+                    else:
+                        w_cnt += 1
+            s.on_board_black = b_cnt
+            s.on_board_white = w_cnt
+            s.empty_count = 1
+            s.reserve_black = rb_rem + 1  # Black will place 1 stone on (4,4)
+            s.reserve_white = rw_rem
+            s.to_play = BLACK
+            s.step(4 * 5 + 4)
+            self.assertTrue(s.done)
+            self.assertEqual(s.winner, expected_winner)
+
+
+class TestModelAndSymmetry(unittest.TestCase):
+    def test_model_padding_invariance(self) -> None:
+        torch.manual_seed(0)
+        model = CaptureGomokuNet(preset="small").eval()
+
+        s = CaptureGomokuState(9, 18, 22)
+        s.step(4 * 9 + 4)
+        s.step(3 * 9 + 3)
+        s.step(4 * 9 + 5)
+        sp, gf = s.encode_features()
+
+        sp_9 = torch.from_numpy(sp[None, ...])
+        gf_t = torch.from_numpy(gf[None, ...])
+        mask_9 = torch.ones((1, 1, 9, 9), dtype=torch.float32)
+        lp_9 = torch.tensor([s.last_place_idx], dtype=torch.long)
+
+        sp_15 = torch.zeros((1, 14, 15, 15), dtype=torch.float32)
+        sp_15[:, :, :9, :9] = sp_9
+        mask_15 = torch.zeros((1, 1, 15, 15), dtype=torch.float32)
+        mask_15[:, :, :9, :9] = 1.0
+        r0, c0 = divmod(s.last_place_idx, 9)
+        lp_15 = torch.tensor([r0 * 15 + c0], dtype=torch.long)
+
+        with torch.inference_mode():
+            out9 = model(sp_9, gf_t, board_mask=mask_9, last_place_idx=lp_9)
+            out15 = model(sp_15, gf_t, board_mask=mask_15, last_place_idx=lp_15)
+
+        p9 = out9["place_logits"].reshape(9, 9)
+        p15 = out15["place_logits"].reshape(15, 15)[:9, :9]
+        r9 = out9["remove_logits"].reshape(9, 9)
+        r15 = out15["remove_logits"].reshape(15, 15)[:9, :9]
+
+        self.assertLess((p9 - p15).abs().max().item(), 1e-4)
+        self.assertLess((r9 - r15).abs().max().item(), 1e-4)
+        self.assertLess((out9["line_logits"] - out15["line_logits"]).abs().max().item(), 1e-4)
+        self.assertLess((out9["value_logit"] - out15["value_logit"]).abs().max().item(), 1e-4)
+        self.assertLess((out9["aux_pred"] - out15["aux_pred"]).abs().max().item(), 1e-4)
+
+    def test_d4_symmetry_and_line_perm(self) -> None:
+        # Build a 6-in-a-row horizontal + 5-in-a-row vertical intersection on 11x11
+        n = 11
+        base = CaptureGomokuState(n, 30, 30)
+        pts_b = [(5, 1), (5, 2), (5, 3), (5, 4), (5, 6), (2, 5), (3, 5), (4, 5), (6, 5)]
+        pts_w = [(0, 0), (0, 1), (0, 2), (0, 3), (1, 0), (1, 1), (1, 2), (1, 3), (2, 0)]
+        for (br, bc), (wr, wc) in zip(pts_b, pts_w):
+            base.step(br * n + bc)
+            base.step(wr * n + wc)
+        # Play (5, 5) -> 3 candidate 5-windows (2 horizontal, 1 vertical)
+        base.step(5 * n + 5)
+        self.assertEqual(base.phase, PHASE_CHOOSE_LINE)
+        sp_base, _ = base.encode_features()
+
+        for t in range(8):
+            for idx in range(NUM_LINE_ACTIONS):
+                if not ((base.candidate_lines_mask >> idx) & 1):
+                    continue
+                # Resolve line idx on base, then D4-transform the resulting board
+                s1 = base.clone()
+                s1.step(n * n + idx)
+                b1 = d4_transform_array(np.array(s1.board, dtype=np.int8).reshape(n, n), t)
+
+                # Construct D4-transformed state BEFORE line resolution and resolve transformed line idx
+                s2 = CaptureGomokuState(n, 30, 30)
+                b_pre = d4_transform_array(np.array(base.board, dtype=np.int8).reshape(n, n), t)
+                s2.board = b_pre.reshape(-1).tolist()
+                s2.on_board_black = base.on_board_black
+                s2.on_board_white = base.on_board_white
+                s2.reserve_black = base.reserve_black
+                s2.reserve_white = base.reserve_white
+                s2.empty_count = base.empty_count
+                lr, lc = divmod(base.last_place_idx, n)
+                lr2, lc2 = d4_transform_coord(lr, lc, n, t)
+                s2.last_place_idx = lr2 * n + lc2
+                s2.to_play = base.to_play
+                s2.phase = PHASE_CHOOSE_LINE
+                new_idx = LINE_D4_PERM[t][idx]
+                s2.candidate_lines_mask = 1 << new_idx
+                s2.step(n * n + new_idx)
+                b2 = np.array(s2.board, dtype=np.int8).reshape(n, n)
+                np.testing.assert_array_equal(b1, b2)
+
+            # Also verify isotropic spatial feature D4 equivariance on a general state
+            sp_t = d4_transform_array(sp_base, t)
+            s_check = CaptureGomokuState(n, 30, 30)
+            s_check.board = d4_transform_array(
+                np.array(base.board, dtype=np.int8).reshape(n, n), t
+            ).reshape(-1).tolist()
+            s_check.on_board_black = base.on_board_black
+            s_check.on_board_white = base.on_board_white
+            s_check.reserve_black = base.reserve_black
+            s_check.reserve_white = base.reserve_white
+            s_check.empty_count = base.empty_count
+            lr, lc = divmod(base.last_place_idx, n)
+            lr2, lc2 = d4_transform_coord(lr, lc, n, t)
+            s_check.last_place_idx = lr2 * n + lc2
+            s_check.to_play = base.to_play
+            s_check.phase = PHASE_CHOOSE_LINE
+            new_mask = 0
+            for idx in range(NUM_LINE_ACTIONS):
+                if (base.candidate_lines_mask >> idx) & 1:
+                    new_mask |= 1 << LINE_D4_PERM[t][idx]
+            s_check.candidate_lines_mask = new_mask
+            sp_check, _ = s_check.encode_features()
+            np.testing.assert_allclose(sp_t, sp_check, atol=1e-6)
+
+            # Policy array permutation check
+            pi = np.arange(n * n + NUM_LINE_ACTIONS, dtype=np.float32)
+            pi_t = d4_transform_policy(pi, n, t)
+            self.assertEqual(pi_t.shape, (n * n + NUM_LINE_ACTIONS,))
+
+
+class TestMCTSAndPipeline(unittest.TestCase):
+    def test_same_player_backup_sign(self) -> None:
+        # Both sides have ample reserve (10) so no reserve-depletion shortcut exists.
+        # Black has (3,0..3) and White has (0,0). Playing (3,4) triggers:
+        #   PLACE(BLACK) -> REMOVE(BLACK) -> bonus PLACE(BLACK).
+        # eval_fn returns +0.9 ONLY when is_bonus_move == True (global_feats[13] == 1.0), 0.0 elsewhere.
+        # Correct same-player backup MUST keep +0.9 across both same-player edges so action 19 wins!
+        s = CaptureGomokuState(5, 10, 10)
+        for c in range(4):
+            s.board[3 * 5 + c] = BLACK
+        s.board[0 * 5 + 0] = WHITE
+        s.on_board_black = 4
+        s.reserve_black = 10
+        s.on_board_white = 1
+        s.reserve_white = 10
+        s.empty_count = 25 - 5
+        s.to_play = BLACK
+
+        def bonus_eval(sp, gf, ph, lp):
+            b = sp.shape[0]
+            # Initial total diff is 14 - 11 = 3 (3/60 = 0.05). After capture, |total_diff| >= 4 (4/60 = 0.0667) at ALL depths!
+            captured = np.abs(gf[:, 6]) > 0.06
+            vals = np.where(
+                captured,
+                np.where(gf[:, 15] > 0.5, 0.9, -0.9),
+                0.0,
+            ).astype(np.float32)
+            return np.zeros((b, 5 * 5 + NUM_LINE_ACTIONS), dtype=np.float32), vals
+
+        tree = PySearchTree(s, np.random.default_rng(0))
+        action, root_val, _ = tree.run(bonus_eval, num_sims=120, add_noise=False, temperature=0.0)
+        self.assertEqual(action, 3 * 5 + 4)
+        self.assertGreater(root_val, 0.5)
+
+    def test_end_to_end_smoke_cpu(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            metrics_path = run_pipeline(
+                drive_dir=Path(tmp),
+                run_name="unit_smoke",
+                preset="tiny",
+                mode="smoke",
+                max_iters=1,
+                device_str="cpu",
+                allowed_sizes=[7],
+                games_per_iter=4,
+                train_steps_per_iter=4,
+            )
+            self.assertTrue(metrics_path.exists())
+            lines = metrics_path.read_text(encoding="utf-8").strip().splitlines()
+            self.assertEqual(len(lines), 1)
+            rec = json.loads(lines[0])
+            self.assertEqual(rec["iteration"], 1)
+            self.assertGreater(rec["sp_samples"], 0)
+
+
+@unittest.skipUnless(HAS_CPP_ENGINE, "C++ extension _capture_gomoku_cpp not built")
+class TestCppParity(unittest.TestCase):
+    def test_200_random_games_parity(self) -> None:
+        from capture_gomoku import _capture_gomoku_cpp as cpp  # type: ignore
+
+        rng = np.random.default_rng(2026)
+        for g in range(200):
+            n = int(rng.integers(7, 16))
+            rb = int(rng.integers(10, 61))
+            rw = int(rng.integers(10, 61))
+            py_s = CaptureGomokuState(n, rb, rw)
+            cpp_s = cpp.CppGame(n, rb, rw)
+
+            while not py_s.done and py_s.ply < 400:
+                py_legal = py_s.legal_actions()
+                cpp_legal = cpp_s.legal_actions()
+                self.assertEqual(py_legal, cpp_legal)
+                self.assertEqual(py_s.to_play, cpp_s.to_play)
+                self.assertEqual(py_s.phase, cpp_s.phase)
+                self.assertEqual(py_s.reserve_black, cpp_s.reserve_black)
+                self.assertEqual(py_s.reserve_white, cpp_s.reserve_white)
+                self.assertEqual(py_s.on_board_black, cpp_s.on_board_black)
+                self.assertEqual(py_s.on_board_white, cpp_s.on_board_white)
+                self.assertEqual(py_s.empty_count, cpp_s.empty_count)
+                self.assertEqual(py_s.last_place_idx, cpp_s.last_place_idx)
+
+                if py_s.ply % 7 == 0 or py_s.phase != PHASE_PLACE:
+                    py_sp, py_gf = py_s.encode_features()
+                    cpp_sp, cpp_gf = cpp_s.encode_features()
+                    np.testing.assert_allclose(py_sp, cpp_sp, atol=1e-5)
+                    np.testing.assert_allclose(py_gf, cpp_gf, atol=1e-5)
+
+                if not py_legal:
+                    break
+                a = int(rng.choice(py_legal))
+                py_s.step(a)
+                cpp_s.step(a)
+
+            self.assertEqual(py_s.done, cpp_s.done)
+            self.assertEqual(py_s.winner, cpp_s.winner)
+            self.assertEqual(py_s.board, cpp_s.board)
+
+
+if __name__ == "__main__":
+    unittest.main()
