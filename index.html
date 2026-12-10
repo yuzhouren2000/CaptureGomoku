@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CaptureGomoku · 训练看板 & 先手贴子实验室</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="logo-dot"></span>
+      <div>
+        <h1>CaptureGomoku 训练看板</h1>
+        <p class="subtitle">KataGo Hybrid NBT + 2D-RoPE Transformer · 多尺寸与非对称储备泛化</p>
+      </div>
+    </div>
+    <div class="header-meta">
+      <span id="stage-pill" class="pill pill-stage">等待数据</span>
+      <span id="preset-pill" class="pill pill-muted">main</span>
+      <span id="updated-at" class="meta-time">--</span>
+      <label class="auto-refresh">
+        <input type="checkbox" id="auto-refresh-chk" checked />
+        <span>自动刷新 (60s)</span>
+      </label>
+      <button id="refresh-btn" class="btn-secondary">立即刷新</button>
+    </div>
+  </header>
+
+  <main class="container">
+    <section class="kpi-grid">
+      <div class="kpi-card">
+        <div class="kpi-label">当前轮次 / 累计自博弈局数</div>
+        <div class="kpi-value" id="kpi-iter">--</div>
+        <div class="kpi-sub" id="kpi-games">-- 局</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">估算 Elo (历史锚点基准)</div>
+        <div class="kpi-value accent-green" id="kpi-elo">--</div>
+        <div class="kpi-sub" id="kpi-heur">对启发式胜率: --</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">推理与对局吞吐</div>
+        <div class="kpi-value accent-blue" id="kpi-evals">--</div>
+        <div class="kpi-sub" id="kpi-gpm">-- games/min</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">当前 Loss (Policy / Value)</div>
+        <div class="kpi-value" id="kpi-loss">--</div>
+        <div class="kpi-sub" id="kpi-loss-sub">pol -- / val --</div>
+      </div>
+      <div class="kpi-card">
+        <div class="kpi-label">局均连五收子 / 历史最高连击</div>
+        <div class="kpi-value accent-amber" id="kpi-captures">--</div>
+        <div class="kpi-sub" id="kpi-chain">最高连击: --</div>
+      </div>
+    </section>
+
+    <section class="charts-grid">
+      <div class="panel">
+        <div class="panel-header">
+          <h2>棋力爬升曲线（Elo & 对启发式胜率）</h2>
+          <div class="legend">
+            <span class="leg-item"><i style="background:#34d399"></i>Elo</span>
+            <span class="leg-item"><i style="background:#60a5fa"></i>对启发式 %</span>
+            <span class="leg-item"><i style="background:#fbbf24"></i>对历史最佳 %</span>
+          </div>
+        </div>
+        <div id="chart-elo" class="chart-box"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <h2>训练损失曲线（Total / Policy / Value）</h2>
+          <div class="legend">
+            <span class="leg-item"><i style="background:#f472b6"></i>Total</span>
+            <span class="leg-item"><i style="background:#818cf8"></i>Policy</span>
+            <span class="leg-item"><i style="background:#2dd4bf"></i>Value</span>
+          </div>
+        </div>
+        <div id="chart-loss" class="chart-box"></div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <h2>吞吐与对局节奏（Evals/s · 平均手数 · 局均收子）</h2>
+          <div class="legend">
+            <span class="leg-item"><i style="background:#38bdf8"></i>Evals/s</span>
+            <span class="leg-item"><i style="background:#c084fc"></i>平均手数</span>
+            <span class="leg-item"><i style="background:#fb923c"></i>局均收子</span>
+          </div>
+        </div>
+        <div id="chart-perf" class="chart-box"></div>
+      </div>
+    </section>
+
+    <section class="two-col">
+      <div class="panel">
+        <div class="panel-header">
+          <h2>先手优势与贴子探针（神经网络 + MCTS 开局估值）</h2>
+          <span class="panel-tag">50% 附近为公平贴子线</span>
+        </div>
+        <div class="table-wrap">
+          <table id="opening-komi-table">
+            <thead>
+              <tr>
+                <th>棋盘</th>
+                <th>初始储备 (黑:白)</th>
+                <th>裸网黑胜率</th>
+                <th>MCTS 黑胜率</th>
+                <th>预测总子差</th>
+                <th>推荐首手</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-header">
+          <h2>真实自博弈统计 & 终局方式分布</h2>
+          <span class="panel-tag" id="term-total-tag">累计 0 局</span>
+        </div>
+        <div id="term-bars" class="term-bars"></div>
+        <div class="table-wrap" style="margin-top:14px;">
+          <table id="empirical-komi-table">
+            <thead>
+              <tr>
+                <th>棋盘</th>
+                <th>储备差档位</th>
+                <th>局数</th>
+                <th>黑胜率</th>
+                <th>白胜率</th>
+                <th>和局</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel replay-section">
+      <div class="panel-header">
+        <h2>交互式棋谱回放器（含连五收子、移敌与连续追击）</h2>
+        <div class="replay-selector-wrap">
+          <select id="game-select"></select>
+        </div>
+      </div>
+      <div class="replay-layout">
+        <div class="board-wrap">
+          <canvas id="board-canvas" width="520" height="520"></canvas>
+        </div>
+        <div class="replay-sidebar">
+          <div class="players-status">
+            <div class="player-box black-box" id="box-black">
+              <div class="p-title"><span class="stone-icon black"></span>黑方 (先手)</div>
+              <div class="p-stats">储备: <b id="b-res">--</b> · 盘面: <b id="b-on">--</b></div>
+            </div>
+            <div class="player-box white-box" id="box-white">
+              <div class="p-title"><span class="stone-icon white"></span>白方 (后手)</div>
+              <div class="p-stats">储备: <b id="w-res">--</b> · 盘面: <b id="w-on">--</b></div>
+            </div>
+          </div>
+
+          <div class="turn-info" id="turn-info">暂无棋谱数据</div>
+
+          <div class="replay-controls">
+            <button id="btn-first" title="开局">|&lt;</button>
+            <button id="btn-prev" title="上一步">&lt;</button>
+            <button id="btn-play" class="btn-primary">播放</button>
+            <button id="btn-next" title="下一步">&gt;</button>
+            <button id="btn-last" title="终局">&gt;|</button>
+            <select id="speed-select" title="播放速度">
+              <option value="900">慢速</option>
+              <option value="500" selected>中速</option>
+              <option value="220">快速</option>
+            </select>
+          </div>
+          <input type="range" id="ply-slider" min="0" max="0" value="0" class="ply-slider" />
+          <div class="ply-counter" id="ply-counter">步数: 0 / 0</div>
+
+          <div class="move-log" id="move-log"></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <div id="chart-tooltip" class="tooltip hidden"></div>
+  <script src="app.js"></script>
+</body>
+</html>

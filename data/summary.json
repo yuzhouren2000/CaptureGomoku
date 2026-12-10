@@ -1,0 +1,1 @@
+{"run_name": "main_v1", "preset": "main", "n_params": 2990809, "mode": "auto", "stage": "等待首次同步", "iteration": 0, "max_iters": 100, "total_games": 0, "elo_estimate": 0, "vs_heur_score": null, "sp_evals_per_sec": null, "sp_games_per_min": null, "train_loss": null, "policy_loss": null, "value_loss": null, "avg_captures": null, "max_chain_seen": 0, "updated_at": "等待训练启动"}
