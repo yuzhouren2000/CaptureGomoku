@@ -505,10 +505,18 @@
     document.getElementById("ply-slider").value = String(currentStep);
     document.getElementById("ply-counter").textContent = `步数: ${currentStep} / ${replayTimeline.length - 1}`;
 
-    document.querySelectorAll(".move-chip").forEach((el, i) => {
-      el.classList.toggle("current", i === currentStep);
-      if (i === currentStep) el.scrollIntoView({ block: "nearest", inline: "nearest" });
-    });
+    const logEl = document.getElementById("move-log");
+    const chips = logEl.querySelectorAll(".move-chip");
+    chips.forEach((el, i) => el.classList.toggle("current", i === currentStep));
+
+    const chipRect = chips[currentStep].getBoundingClientRect();
+    const visibleTop = logEl.getBoundingClientRect().top + logEl.clientTop;
+    const visibleBottom = visibleTop + logEl.clientHeight;
+    if (chipRect.top < visibleTop) {
+      logEl.scrollTop -= visibleTop - chipRect.top;
+    } else if (chipRect.bottom > visibleBottom) {
+      logEl.scrollTop += chipRect.bottom - visibleBottom;
+    }
   }
 
   function loadSelectedGame(idx) {
