@@ -37,7 +37,7 @@
       <div class="kpi-card">
         <div class="kpi-label">估算 Elo (历史锚点基准)</div>
         <div class="kpi-value accent-green" id="kpi-elo">--</div>
-        <div class="kpi-sub" id="kpi-heur">对启发式胜率: --</div>
+        <div class="kpi-sub" id="kpi-heur">对启发式得分率 --</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">推理与对局吞吐</div>
@@ -59,38 +59,52 @@
     <section class="charts-grid">
       <div class="panel">
         <div class="panel-header">
-          <h2>棋力爬升曲线（Elo & 对启发式胜率）</h2>
+          <h2>棋力与对局得分率</h2>
           <div class="legend">
-            <span class="leg-item"><i style="background:#34d399"></i>Elo</span>
-            <span class="leg-item"><i style="background:#60a5fa"></i>对启发式 %</span>
-            <span class="leg-item"><i style="background:#fbbf24"></i>对历史最佳 %</span>
+            <span class="leg-item"><i style="background:#34d399"></i>Elo（左轴）</span>
+            <span class="leg-item"><i style="background:#60a5fa"></i>对启发式（右轴）</span>
+            <span class="leg-item"><i class="legend-dashed" style="color:#fbbf24"></i>对历史最佳（右轴）</span>
           </div>
         </div>
-        <div id="chart-elo" class="chart-box"></div>
+        <div id="chart-elo" class="chart-box" aria-describedby="elo-note"></div>
+        <p id="elo-note" class="chart-note">Elo 以初始模型为 0 分。得分率 =（胜局 + 0.5 × 和局）/ 总局数，灰色虚线为 50% 参考线。棋力数据在评估轮次记录。</p>
       </div>
 
       <div class="panel">
         <div class="panel-header">
-          <h2>训练损失曲线（Total / Policy / Value）</h2>
+          <h2>训练损失</h2>
           <div class="legend">
-            <span class="leg-item"><i style="background:#f472b6"></i>Total</span>
-            <span class="leg-item"><i style="background:#818cf8"></i>Policy</span>
-            <span class="leg-item"><i style="background:#2dd4bf"></i>Value</span>
+            <span class="leg-item"><i style="background:#f472b6"></i>总损失 Total</span>
+            <span class="leg-item"><i style="background:#818cf8"></i>策略 Policy</span>
+            <span class="leg-item"><i style="background:#2dd4bf"></i>价值 Value</span>
           </div>
         </div>
-        <div id="chart-loss" class="chart-box"></div>
+        <div id="chart-loss" class="chart-box" aria-describedby="loss-note"></div>
+        <p id="loss-note" class="chart-note">每轮梯度更新的平均损失。Total = Policy + 0.65 × Value + Aux，其中 Aux 为辅助任务损失。</p>
       </div>
 
-      <div class="panel">
+      <div class="panel performance-panel">
         <div class="panel-header">
-          <h2>吞吐与对局节奏（Evals/s · 平均手数 · 局均收子）</h2>
-          <div class="legend">
-            <span class="leg-item"><i style="background:#38bdf8"></i>Evals/s</span>
-            <span class="leg-item"><i style="background:#c084fc"></i>平均手数</span>
-            <span class="leg-item"><i style="background:#fb923c"></i>局均收子</span>
+          <h2>自博弈吞吐与对局节奏</h2>
+          <span class="panel-tag">按本轮自博弈统计</span>
+        </div>
+        <div class="performance-grid">
+          <div>
+            <h3>神经网络评估速度</h3>
+            <div id="chart-perf" class="chart-box" aria-describedby="perf-note"></div>
+            <p id="perf-note" class="chart-note">本轮神经网络评估总次数 / 自博弈耗时，单位为次/秒（Evals/s）。</p>
+          </div>
+          <div>
+            <h3>平均对局长度</h3>
+            <div id="chart-plies" class="chart-box" aria-describedby="plies-note"></div>
+            <p id="plies-note" class="chart-note">单位为动作/局。落子、选线、移敌各计 1 个动作。</p>
+          </div>
+          <div>
+            <h3>局均连五收子</h3>
+            <div id="chart-captures" class="chart-box" aria-describedby="captures-note"></div>
+            <p id="captures-note" class="chart-note">单位为次/局。每次连五收回己方 5 子计 1 次收子。</p>
           </div>
         </div>
-        <div id="chart-perf" class="chart-box"></div>
       </div>
     </section>
 
@@ -122,7 +136,8 @@
           <h2>真实自博弈统计 & 终局方式分布</h2>
           <span class="panel-tag" id="term-total-tag">累计 0 局</span>
         </div>
-        <div id="term-bars" class="term-bars"></div>
+        <p id="term-note" class="chart-note">条形长度表示该终局方式占累计自博弈局数的比例，右侧显示局数与占比（%）。</p>
+        <div id="term-bars" class="term-bars" aria-describedby="term-note"></div>
         <div class="table-wrap" style="margin-top:14px;">
           <table id="empirical-komi-table">
             <thead>

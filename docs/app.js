@@ -32,78 +32,121 @@
     }
   }
 
-  function renderSvgChart(containerId, seriesList, xValues, yMinFixed, yMaxFixed) {
+  function formatChartNumber(value, maximumFractionDigits = 2) {
+    return value.toLocaleString("zh-CN", { maximumFractionDigits });
+  }
+
+  function chartAxisScale(axis, seriesList) {
+    const values = seriesList.flatMap(s => s.data.filter(Number.isFinite));
+    let min = axis.min ?? Math.min(...values);
+    let max = axis.max ?? Math.max(...values);
+    if (!values.length && (axis.min == null || axis.max == null)) {
+      return { min: axis.min ?? 0, max: axis.max ?? 1, ticks: [] };
+    }
+    if (min === max) {
+      const padding = Math.max(1, Math.abs(min) * 0.05);
+      min = axis.min ?? min - padding;
+      max = axis.max ?? max + padding;
+    }
+    const roughStep = (max - min) / 4;
+    const magnitude = 10 ** Math.floor(Math.log10(roughStep));
+    const step = [1, 2, 2.5, 5, 10].find(n => n * magnitude >= roughStep) * magnitude;
+    min = axis.min ?? Math.floor(min / step) * step;
+    max = axis.max ?? Math.ceil(max / step) * step;
+    const ticks = [];
+    for (let value = Math.ceil(min / step) * step; value <= max + step * 1e-6; value += step) {
+      ticks.push(Number(value.toPrecision(12)));
+    }
+    const decimals = Math.min(12, Math.max(0, 1 - Math.floor(Math.log10(step))));
+    return { min, max, ticks, decimals };
+  }
+
+  function renderSvgChart(containerId, seriesList, xValues, { leftAxis, rightAxis }) {
     const el = document.getElementById(containerId);
-    if (!xValues.length || seriesList.every(s => s.data.every(v => v == null))) {
+    if (!xValues.length || seriesList.every(s => s.data.every(v => !Number.isFinite(v)))) {
       el.innerHTML = `<div class="empty-msg">等待更多迭代数据...</div>`;
       return;
     }
 
-    const W = 560, H = 220, padL = 44, padR = 16, padT = 14, padB = 26;
+    const W = Math.max(200, el.clientWidth), H = 260;
+    const padL = 60, padR = rightAxis ? 52 : 18, padT = 38, padB = 50;
     const plotW = W - padL - padR, plotH = H - padT - padB;
+    const leftScale = chartAxisScale(leftAxis, seriesList.filter(s => s.axis !== "right"));
+    const rightScale = rightAxis && chartAxisScale(rightAxis, seriesList.filter(s => s.axis === "right"));
+    const xMin = Math.min(...xValues), xMax = Math.max(...xValues);
+    const xToPx = value => padL + (xMin === xMax ? plotW / 2 : (value - xMin) / (xMax - xMin) * plotW);
+    const yToPx = (value, scale) => padT + plotH - (value - scale.min) / (scale.max - scale.min) * plotH;
 
-    let allVals = [];
-    seriesList.forEach(s => s.data.forEach(v => { if (v != null && Number.isFinite(v)) allVals.push(v); }));
-    let yMin = yMinFixed != null ? yMinFixed : Math.min(...allVals);
-    let yMax = yMaxFixed != null ? yMaxFixed : Math.max(...allVals);
-    if (yMax - yMin < 1e-6) { yMin -= 1; yMax += 1; }
-    const padY = (yMax - yMin) * 0.08;
-    if (yMinFixed == null) yMin -= padY;
-    if (yMaxFixed == null) yMax += padY;
-
-    const xToPx = (i) => padL + (xValues.length === 1 ? plotW / 2 : (i / (xValues.length - 1)) * plotW);
-    const yToPx = (v, sMin, sMax) => padT + plotH - ((v - sMin) / Math.max(1e-9, sMax - sMin)) * plotH;
-
-    let grid = "";
-    for (let g = 0; g <= 4; g++) {
-      const y = padT + (g / 4) * plotH;
-      const val = yMax - (g / 4) * (yMax - yMin);
-      grid += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#1f2a3d" stroke-width="1"/>`;
-      grid += `<text x="${padL - 6}" y="${y + 4}" fill="#7c8da6" font-size="10" text-anchor="end">${val.toFixed(val >= 100 || val <= -100 ? 0 : 2)}</text>`;
+    let axes = `<text class="chart-axis-title" x="16" y="18" fill="${leftAxis.color || "#b8c7dc"}">${leftAxis.label}</text>`;
+    axes += `<path d="M${padL},${padT} V${H - padB} H${W - padR}" fill="none" stroke="#52627a"/>`;
+    leftScale.ticks.forEach(value => {
+      const y = yToPx(value, leftScale);
+      axes += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#283449"/>`;
+      axes += `<text class="chart-tick" x="${padL - 8}" y="${y + 4}" text-anchor="end">${formatChartNumber(value, leftScale.decimals)}</text>`;
+    });
+    if (rightAxis) {
+      axes += `<text class="chart-axis-title" x="${W - 8}" y="18" text-anchor="end" fill="#b8c7dc">${rightAxis.label}</text>`;
+      axes += `<line x1="${W - padR}" y1="${padT}" x2="${W - padR}" y2="${H - padB}" stroke="#52627a"/>`;
+      rightScale.ticks.forEach(value => {
+        const y = yToPx(value, rightScale);
+        axes += `<text class="chart-tick" x="${W - padR + 8}" y="${y + 4}">${formatChartNumber(value, 0)}%</text>`;
+      });
+      const midY = yToPx(50, rightScale);
+      axes += `<line x1="${padL}" y1="${midY}" x2="${W - padR}" y2="${midY}" stroke="#64748b" stroke-dasharray="4 4"/>`;
     }
 
     let paths = "";
     seriesList.forEach(s => {
-      const sMin = s.yMin != null ? s.yMin : yMin;
-      const sMax = s.yMax != null ? s.yMax : yMax;
+      const scale = s.axis === "right" ? rightScale : leftScale;
       let d = "";
-      let pts = [];
-      s.data.forEach((v, i) => {
-        if (v == null || !Number.isFinite(v)) return;
-        const px = xToPx(i), py = yToPx(v, sMin, sMax);
-        d += (d === "" ? `M${px.toFixed(1)},${py.toFixed(1)}` : ` L${px.toFixed(1)},${py.toFixed(1)}`);
-        pts.push(`<circle cx="${px.toFixed(1)}" cy="${py.toFixed(1)}" r="2.6" fill="${s.color}" />`);
+      const points = [];
+      s.data.forEach((value, i) => {
+        if (!Number.isFinite(value)) return;
+        const x = xToPx(xValues[i]), y = yToPx(value, scale);
+        d += `${d ? " L" : "M"}${x.toFixed(2)},${y.toFixed(2)}`;
+        points.push(`<circle cx="${x.toFixed(2)}" cy="${y.toFixed(2)}" r="2.8" fill="${s.color}"/>`);
       });
       if (d) {
-        paths += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2.2" stroke-linejoin="round"/>`;
-        if (xValues.length <= 40) paths += pts.join("");
+        paths += `<path d="${d}" fill="none" stroke="${s.color}" stroke-width="2.2" stroke-dasharray="${s.dash || "none"}" stroke-linejoin="round"/>`;
+        if (xValues.length <= 40 || points.length === 1) paths += points.join("");
       }
     });
 
     const xLabels = [0, Math.floor((xValues.length - 1) / 2), xValues.length - 1]
-      .filter((v, idx, arr) => arr.indexOf(v) === idx)
-      .map(idx => `<text x="${xToPx(idx)}" y="${H - 6}" fill="#7c8da6" font-size="10" text-anchor="middle">Iter ${xValues[idx]}</text>`)
+      .filter((value, i, indices) => indices.indexOf(value) === i)
+      .map(i => `<text class="chart-tick" x="${xToPx(xValues[i])}" y="${H - padB + 21}" text-anchor="middle">${xValues[i]}</text>`)
       .join("");
-
-    el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">${grid}${paths}${xLabels}</svg>`;
+    const xTitle = `<text class="chart-axis-title" x="${padL + plotW / 2}" y="${H - 5}" text-anchor="middle" fill="#b8c7dc">训练轮次（Iter）</text>`;
+    const description = `${leftAxis.label}${rightAxis ? `，右轴${rightAxis.label}` : ""}，横轴为训练轮次`;
+    el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${description}">${axes}${paths}${xLabels}${xTitle}</svg>`;
     const svg = el.querySelector("svg");
     const tip = document.getElementById("chart-tooltip");
-    svg.addEventListener("mousemove", (e) => {
+    svg.addEventListener("pointermove", e => {
       const rect = svg.getBoundingClientRect();
-      const relX = ((e.clientX - rect.left) / rect.width) * W;
-      const frac = Math.max(0, Math.min(1, (relX - padL) / plotW));
-      const idx = xValues.length === 1 ? 0 : Math.round(frac * (xValues.length - 1));
+      const relX = (e.clientX - rect.left) / rect.width * W;
+      const relY = (e.clientY - rect.top) / rect.height * H;
+      if (relX < padL || relX > W - padR || relY < padT || relY > H - padB) {
+        tip.classList.add("hidden");
+        return;
+      }
+      const iteration = xMin + (relX - padL) / plotW * (xMax - xMin);
+      const idx = xValues.reduce((nearest, value, i) => Math.abs(value - iteration) < Math.abs(xValues[nearest] - iteration) ? i : nearest, 0);
       const rows = seriesList.map(s => {
-        const v = s.data[idx];
-        return v == null ? null : `<span style="color:${s.color}">●</span> ${s.label}: <b>${typeof v === "number" ? v.toFixed(2) : v}</b>`;
-      }).filter(Boolean);
-      if (!rows.length) { tip.classList.add("hidden"); return; }
-      tip.innerHTML = `<div><b>Iter ${xValues[idx]}</b></div>${rows.join("<br/>")}`;
-      tip.style.left = `${e.clientX + 12}px`;
-      tip.style.top = `${e.clientY + 12}px`;
+        const value = s.data[idx];
+        const valueText = Number.isFinite(value) ? `${formatChartNumber(value, s.decimals ?? 2)} ${s.unit}` : "暂无数据";
+        const axisText = rightAxis ? `（${s.axis === "right" ? "右" : "左"}轴）` : "";
+        return `<div><span style="color:${s.color}">●</span> ${s.label}${axisText} <b>${valueText}</b></div>`;
+      });
+      tip.innerHTML = `<div><b>训练轮次 ${xValues[idx]}</b></div>${rows.join("")}`;
       tip.classList.remove("hidden");
+      tip.style.left = `${Math.max(8, Math.min(e.clientX + 12, window.innerWidth - tip.offsetWidth - 8))}px`;
+      tip.style.top = `${Math.max(8, Math.min(e.clientY + 12, window.innerHeight - tip.offsetHeight - 8))}px`;
     });
-    svg.addEventListener("mouseleave", () => tip.classList.add("hidden"));
+    svg.addEventListener("pointerleave", () => tip.classList.add("hidden"));
+    svg.addEventListener("pointerup", e => {
+      if (e.pointerType === "touch") tip.classList.add("hidden");
+    });
+    svg.addEventListener("pointercancel", () => tip.classList.add("hidden"));
   }
 
   function winColorBadge(prob) {
@@ -126,34 +169,47 @@
     const cuTxt = summary?.cu_used != null ? ` · 预算 ${Number(summary.cu_used).toFixed(1)}/${Number(summary.max_cu || 48).toFixed(0)} CU` : "";
     document.getElementById("kpi-games").textContent = `累计 ${summary?.total_games ?? 0} 局${cuTxt}`;
     document.getElementById("kpi-elo").textContent = summary?.elo_estimate != null ? `${summary.elo_estimate >= 0 ? "+" : ""}${Number(summary.elo_estimate).toFixed(0)}` : "--";
-    document.getElementById("kpi-heur").textContent = summary?.vs_heur_score != null ? `对启发式胜率: ${(summary.vs_heur_score * 100).toFixed(1)}%` : "对启发式胜率: 待评估";
+    document.getElementById("kpi-heur").textContent = summary?.vs_heur_score != null ? `对启发式得分率 ${(summary.vs_heur_score * 100).toFixed(1)}%` : "对启发式得分率 待评估";
     document.getElementById("kpi-evals").textContent = summary?.sp_evals_per_sec != null ? `${Number(summary.sp_evals_per_sec).toFixed(0)} evals/s` : "--";
     document.getElementById("kpi-gpm").textContent = summary?.sp_games_per_min != null ? `${Number(summary.sp_games_per_min).toFixed(1)} games/min` : "--";
     document.getElementById("kpi-loss").textContent = summary?.train_loss != null ? Number(summary.train_loss).toFixed(3) : "--";
     document.getElementById("kpi-loss-sub").textContent = summary?.policy_loss != null ? `pol ${Number(summary.policy_loss).toFixed(3)} / val ${Number(summary.value_loss).toFixed(3)}` : "--";
-    document.getElementById("kpi-captures").textContent = summary?.avg_captures != null ? Number(summary.avg_captures).toFixed(2) : "--";
+    document.getElementById("kpi-captures").textContent = summary?.avg_captures != null ? `${Number(summary.avg_captures).toFixed(2)} 次/局` : "--";
     document.getElementById("kpi-chain").textContent = `最高连击: ${summary?.max_chain_seen ?? "--"}`;
   }
 
+  let latestChartMetrics = [];
+
   function renderCharts(metrics) {
+    latestChartMetrics = metrics;
+    document.getElementById("chart-tooltip").classList.add("hidden");
     const iters = metrics.map(m => m.iteration);
     renderSvgChart("chart-elo", [
-      { label: "Elo", color: "#34d399", data: metrics.map(m => m.elo_estimate ?? null) },
-      { label: "对启发式 %", color: "#60a5fa", data: metrics.map(m => m.vs_heur_score != null ? m.vs_heur_score * 100 : null), yMin: 0, yMax: 100 },
-      { label: "对历史最佳 %", color: "#fbbf24", data: metrics.map(m => m.vs_best_score != null ? m.vs_best_score * 100 : null), yMin: 0, yMax: 100 },
-    ], iters);
+      { label: "估算 Elo", color: "#34d399", unit: "分", data: metrics.map(m => m.elo_estimate) },
+      { label: "对启发式得分率", color: "#60a5fa", axis: "right", unit: "%", data: metrics.map(m => Number.isFinite(m.vs_heur_score) ? m.vs_heur_score * 100 : null) },
+      { label: "对历史最佳得分率", color: "#fbbf24", axis: "right", unit: "%", dash: "6 3", data: metrics.map(m => Number.isFinite(m.vs_best_score) ? m.vs_best_score * 100 : null) },
+    ], iters, {
+      leftAxis: { label: "估算 Elo（分）", color: "#34d399" },
+      rightAxis: { label: "得分率（%）", min: 0, max: 100 },
+    });
 
     renderSvgChart("chart-loss", [
-      { label: "Total Loss", color: "#f472b6", data: metrics.map(m => m.train_loss) },
-      { label: "Policy Loss", color: "#818cf8", data: metrics.map(m => m.policy_loss) },
-      { label: "Value Loss", color: "#2dd4bf", data: metrics.map(m => m.value_loss) },
-    ], iters, 0, null);
+      { label: "总损失 Total", color: "#f472b6", unit: "", decimals: 4, data: metrics.map(m => m.train_loss) },
+      { label: "策略损失 Policy", color: "#818cf8", unit: "", decimals: 4, data: metrics.map(m => m.policy_loss) },
+      { label: "价值损失 Value", color: "#2dd4bf", unit: "", decimals: 4, data: metrics.map(m => m.value_loss) },
+    ], iters, { leftAxis: { label: "损失值（无量纲）", min: 0 } });
 
     renderSvgChart("chart-perf", [
-      { label: "Evals/s (×100)", color: "#38bdf8", data: metrics.map(m => m.sp_evals_per_sec / 100.0) },
-      { label: "平均手数", color: "#c084fc", data: metrics.map(m => m.sp_avg_plies) },
-      { label: "局均收子 (×10)", color: "#fb923c", data: metrics.map(m => (m.avg_captures ?? 0) * 10.0) },
-    ], iters, 0, null);
+      { label: "神经网络评估速度", color: "#38bdf8", unit: "次/秒", data: metrics.map(m => m.sp_evals_per_sec) },
+    ], iters, { leftAxis: { label: "评估速度（次/秒）", min: 0 } });
+
+    renderSvgChart("chart-plies", [
+      { label: "平均对局长度", color: "#c084fc", unit: "动作/局", data: metrics.map(m => m.sp_avg_plies) },
+    ], iters, { leftAxis: { label: "对局长度（动作/局）", min: 0 } });
+
+    renderSvgChart("chart-captures", [
+      { label: "局均连五收子", color: "#fb923c", unit: "次/局", data: metrics.map(m => m.avg_captures) },
+    ], iters, { leftAxis: { label: "收子频次（次/局）", min: 0 } });
   }
 
   function renderKomiTables(openingKomi, komiStats) {
@@ -188,7 +244,7 @@
         <div class="term-row">
           <span>${name}</span>
           <div class="term-track"><div class="term-fill" style="width:${pct}%;background:${col}"></div></div>
-          <span style="text-align:right;color:var(--muted)">${cnt} (${pct}%)</span>
+          <span style="text-align:right;color:var(--muted)">${cnt} 局 (${pct}%)</span>
         </div>
       `;
     }).join("");
@@ -540,5 +596,6 @@
     }
   }, 60000);
 
+  window.addEventListener("resize", () => renderCharts(latestChartMetrics));
   refreshAll();
 })();
