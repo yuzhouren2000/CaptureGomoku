@@ -1,10 +1,11 @@
-"""Resumable AlphaZero/KataGo training pipeline with Google Drive persistence."""
+"""Resumable AlphaZero/KataGo training pipeline with GitHub Release & local persistence."""
 
 from __future__ import annotations
 
 import argparse
 import copy
 import json
+import os
 import time
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -12,6 +13,7 @@ from typing import Dict, List, Optional
 import torch
 
 from .eval import EVAL_CONFIGS, eval_vs_heuristic, eval_vs_model, evaluate_opening_komi
+from .github_sync import sync_restore_run, sync_upload_run
 from .model import CaptureGomokuNet
 from .selfplay import generate_selfplay_iteration
 from .train import ReplayBuffer, train_steps
@@ -21,11 +23,12 @@ def _mode_defaults(mode: str) -> Dict[str, object]:
     if mode == "smoke":
         return {
             "games_per_iter": 48,
+            "sizes_per_iter": 1,
             "full_sims": 96,
             "fast_sims": 24,
             "full_prob": 0.30,
             "num_concurrent": 48,
-            "parallel_leaves": 2,
+            "parallel_leaves": 4,
             "train_steps": 60,
             "batch_size": 128,
             "max_buffer_samples": 100_000,
@@ -38,13 +41,14 @@ def _mode_defaults(mode: str) -> Dict[str, object]:
         }
     if mode == "train":
         return {
-            "games_per_iter": 256,
-            "full_sims": 240,
-            "fast_sims": 48,
+            "games_per_iter": 192,
+            "sizes_per_iter": 2,
+            "full_sims": 200,
+            "fast_sims": 40,
             "full_prob": 0.25,
-            "num_concurrent": 64,
-            "parallel_leaves": 2,
-            "train_steps": 300,
+            "num_concurrent": 96,
+            "parallel_leaves": 4,
+            "train_steps": 250,
             "batch_size": 256,
             "max_buffer_samples": 350_000,
             "eval_every": 5,
@@ -69,13 +73,25 @@ def run_pipeline(
     device_str: Optional[str] = None,
     allowed_sizes: Optional[List[int]] = None,
     games_per_iter: Optional[int] = None,
+    sizes_per_iter: Optional[int] = None,
+    num_concurrent: Optional[int] = None,
+    parallel_leaves: Optional[int] = None,
     train_steps_per_iter: Optional[int] = None,
+    github_repo: str = "",
+    sync_every: int = 2,
+    max_replay_shards: int = 80,
 ) -> Path:
     cfg = _mode_defaults(mode)
     if allowed_sizes is not None:
         cfg["allowed_sizes"] = allowed_sizes
     if games_per_iter is not None:
         cfg["games_per_iter"] = games_per_iter
+    if sizes_per_iter is not None:
+        cfg["sizes_per_iter"] = sizes_per_iter
+    if num_concurrent is not None:
+        cfg["num_concurrent"] = num_concurrent
+    if parallel_leaves is not None:
+        cfg["parallel_leaves"] = parallel_leaves
     if train_steps_per_iter is not None:
         cfg["train_steps"] = train_steps_per_iter
 
@@ -90,14 +106,19 @@ def run_pipeline(
     ckpt_dir.mkdir(parents=True, exist_ok=True)
     replay_dir.mkdir(parents=True, exist_ok=True)
     metrics_path = run_dir / "metrics.jsonl"
+    latest_path = ckpt_dir / "latest.pt"
+    best_path = ckpt_dir / "best.pt"
+
+    gh_token = os.environ.get("GITHUB_TOKEN", "").strip()
+    if github_repo and gh_token and not latest_path.exists():
+        restored = sync_restore_run(github_repo, run_name, run_dir, gh_token)
+        if restored:
+            print(f"Restored run '{run_name}' from GitHub Release run-{run_name}")
 
     model = CaptureGomokuNet(preset=preset).to(device)
     ema_model = copy.deepcopy(model).to(device)
     ema_model.eval()
     optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
-
-    latest_path = ckpt_dir / "latest.pt"
-    best_path = ckpt_dir / "best.pt"
 
     start_iter = 1
     global_step = 0
@@ -120,7 +141,9 @@ def run_pipeline(
     n_params = sum(p.numel() for p in model.parameters())
     print(
         f"Pipeline start: run={run_name}, preset={preset} ({n_params:,} params), "
-        f"mode={mode}, device={device}, iters={start_iter}..{max_iters}"
+        f"mode={mode}, device={device}, iters={start_iter}..{max_iters}, "
+        f"concurrent={cfg['num_concurrent']}, leaves={cfg['parallel_leaves']}, "
+        f"sizes_per_iter={cfg['sizes_per_iter']}"
     )
 
     buffer = ReplayBuffer(max_samples=int(cfg["max_buffer_samples"]))
@@ -140,6 +163,7 @@ def run_pipeline(
             num_concurrent=int(cfg["num_concurrent"]),
             parallel_leaves=int(cfg["parallel_leaves"]),
             allowed_sizes=list(cfg["allowed_sizes"]),
+            sizes_per_iter=int(cfg["sizes_per_iter"]),
             seed=seed,
         )
 
@@ -209,6 +233,11 @@ def run_pipeline(
             else:
                 record["promoted_best"] = False
 
+            komi_probe = evaluate_opening_komi(ema_model, device, num_sims=32 if mode == "smoke" else 96)
+            (run_dir / "opening_komi_probe.json").write_text(
+                json.dumps(komi_probe, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
+
         record["iter_total_sec"] = round(time.perf_counter() - t_iter, 2)
 
         torch.save(
@@ -233,22 +262,41 @@ def run_pipeline(
             f"vs_heur={record.get('vs_heur_score', '-')} | vs_best={record.get('vs_best_score', '-')}"
         )
 
-    komi_probe = evaluate_opening_komi(ema_model, device, num_sims=32 if mode == "smoke" else 96)
-    komi_path = run_dir / "opening_komi_probe.json"
-    komi_path.write_text(json.dumps(komi_probe, indent=2, ensure_ascii=False), encoding="utf-8")
-    print(f"Saved opening komi probe to {komi_path}")
+        if github_repo and gh_token and ((it % max(1, sync_every) == 0) or (it == max_iters)):
+            sync_upload_run(
+                github_repo,
+                run_name,
+                run_dir,
+                gh_token,
+                max_replay_shards=max_replay_shards,
+            )
+            print(f"[Iter {it:03d}] Synced checkpoints & metrics to GitHub ({github_repo} / run-{run_name})")
+
+    if not (run_dir / "opening_komi_probe.json").exists():
+        komi_probe = evaluate_opening_komi(ema_model, device, num_sims=32 if mode == "smoke" else 96)
+        (run_dir / "opening_komi_probe.json").write_text(
+            json.dumps(komi_probe, indent=2, ensure_ascii=False), encoding="utf-8"
+        )
+    print(f"Finished pipeline run '{run_name}'. Metrics: {metrics_path}")
     return metrics_path
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="CaptureGomoku KataGo-Transformer Training Pipeline")
-    parser.add_argument("--drive-dir", type=str, required=True, help="Root output directory (e.g. Drive path)")
+    parser.add_argument("--drive-dir", type=str, required=True, help="Local working root directory")
     parser.add_argument("--run-name", type=str, default="main_v1")
     parser.add_argument("--preset", type=str, default="main", choices=["tiny", "small", "main", "large"])
     parser.add_argument("--mode", type=str, default="train", choices=["smoke", "train"])
     parser.add_argument("--max-iters", type=int, default=100)
     parser.add_argument("--lr", type=float, default=3e-4)
     parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--github-repo", type=str, default="", help="Private repo owner/name for zero-click sync")
+    parser.add_argument("--sync-every", type=int, default=2)
+    parser.add_argument("--sizes-per-iter", type=int, default=None)
+    parser.add_argument("--num-concurrent", type=int, default=None)
+    parser.add_argument("--parallel-leaves", type=int, default=None)
+    parser.add_argument("--games-per-iter", type=int, default=None)
+    parser.add_argument("--max-replay-shards", type=int, default=80)
     args = parser.parse_args()
 
     run_pipeline(
@@ -259,6 +307,13 @@ def main() -> None:
         max_iters=args.max_iters,
         lr=args.lr,
         seed=args.seed,
+        github_repo=args.github_repo,
+        sync_every=args.sync_every,
+        sizes_per_iter=args.sizes_per_iter,
+        num_concurrent=args.num_concurrent,
+        parallel_leaves=args.parallel_leaves,
+        games_per_iter=args.games_per_iter,
+        max_replay_shards=args.max_replay_shards,
     )
 
 

@@ -12,6 +12,9 @@
 #include <random>
 #include <stdexcept>
 #include <vector>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 namespace py = pybind11;
 using namespace cg;
@@ -185,10 +188,7 @@ py::dict run_batched_selfplay(
         if (!any_active) break;
 
         pending.clear();
-        sp_batch.clear();
-        gf_batch.clear();
-        ph_batch.clear();
-        lp_batch.clear();
+        std::vector<int> leaf_state_indices;
 
         bool use_vloss = (parallel_leaves > 1);
         for (int g = 0; g < slots_n; ++g) {
@@ -200,14 +200,8 @@ py::dict run_batched_selfplay(
             for (int l = 0; l < k; ++l) {
                 if (sl.tree.select_leaf(tmp_path, c_puct, fpu_reduction, use_vloss)) {
                     int leaf_id = tmp_path.back();
-                    const GameState& lst = sl.tree.get_or_build_state(leaf_id);
-                    size_t sp_off = sp_batch.size();
-                    size_t gf_off = gf_batch.size();
-                    sp_batch.resize(sp_off + sp_stride);
-                    gf_batch.resize(gf_off + NUM_GLOBAL_FEATURES);
-                    lst.encode_features(sp_batch.data() + sp_off, gf_batch.data() + gf_off);
-                    ph_batch.push_back(static_cast<int32_t>(lst.phase));
-                    lp_batch.push_back(static_cast<int32_t>(lst.last_place_idx));
+                    sl.tree.get_or_build_state(leaf_id);
+                    leaf_state_indices.push_back(sl.tree.state_idx[leaf_id]);
                     pending.push_back(PendingLeaf{g, tmp_path});
                 }
             }
@@ -215,6 +209,24 @@ py::dict run_batched_selfplay(
 
         if (!pending.empty()) {
             int b = static_cast<int>(pending.size());
+            sp_batch.resize(static_cast<size_t>(b) * sp_stride);
+            gf_batch.resize(static_cast<size_t>(b) * NUM_GLOBAL_FEATURES);
+            ph_batch.resize(b);
+            lp_batch.resize(b);
+
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if (b >= 16)
+#endif
+            for (int i = 0; i < b; ++i) {
+                const GameState& lst = slots[pending[i].slot].tree.states[leaf_state_indices[i]];
+                lst.encode_features(
+                    sp_batch.data() + static_cast<size_t>(i) * sp_stride,
+                    gf_batch.data() + static_cast<size_t>(i) * NUM_GLOBAL_FEATURES
+                );
+                ph_batch[i] = static_cast<int32_t>(lst.phase);
+                lp_batch[i] = static_cast<int32_t>(lst.last_place_idx);
+            }
+
             ds.total_nn_evals += b;
             py::tuple res = call_eval_fn(eval_fn, b, n, sp_batch, gf_batch, ph_batch, lp_batch);
             auto logits_arr = res[0].cast<py::array_t<float, py::array::c_style | py::array::forcecast>>();

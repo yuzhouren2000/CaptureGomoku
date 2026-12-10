@@ -1,0 +1,255 @@
+"""Zero-click checkpoint, replay, and metrics persistence via Private GitHub Releases & log branch."""
+
+from __future__ import annotations
+
+import base64
+import json
+import tarfile
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+from typing import Dict, List, Optional
+
+
+def _api_request(
+    url: str,
+    token: str,
+    method: str = "GET",
+    json_body: Optional[dict] = None,
+    raw_bytes: Optional[bytes] = None,
+    content_type: str = "application/json",
+    timeout: int = 120,
+) -> tuple[int, bytes]:
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "CaptureGomoku-Sync",
+    }
+    data: Optional[bytes] = None
+    if json_body is not None:
+        data = json.dumps(json_body).encode("utf-8")
+        headers["Content-Type"] = "application/json"
+    elif raw_bytes is not None:
+        data = raw_bytes
+        headers["Content-Type"] = content_type
+
+    req = urllib.request.Request(url, data=data, headers=headers, method=method)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return int(resp.status), resp.read()
+    except urllib.error.HTTPError as e:
+        return int(e.code), e.read()
+
+
+def ensure_release(repo: str, tag: str, token: str) -> Dict[str, object]:
+    """Get or create a GitHub Release for `tag` on `repo`."""
+    url = f"https://api.github.com/repos/{repo}/releases/tags/{urllib.parse.quote(tag)}"
+    status, body = _api_request(url, token, method="GET")
+    if status == 200:
+        return json.loads(body.decode("utf-8"))
+    if status != 404:
+        raise RuntimeError(f"GitHub release lookup failed ({status}): {body.decode('utf-8', 'ignore')}")
+
+    create_url = f"https://api.github.com/repos/{repo}/releases"
+    payload = {
+        "tag_name": tag,
+        "name": tag,
+        "body": f"Automated checkpoints & replay snapshots for {tag}",
+        "draft": False,
+        "prerelease": False,
+    }
+    status, body = _api_request(create_url, token, method="POST", json_body=payload)
+    if status not in (200, 201):
+        raise RuntimeError(f"GitHub release create failed ({status}): {body.decode('utf-8', 'ignore')}")
+    return json.loads(body.decode("utf-8"))
+
+
+def upload_asset(
+    repo: str,
+    release: Dict[str, object],
+    file_path: Path,
+    asset_name: str,
+    token: str,
+) -> None:
+    """Replace and upload a binary asset onto a GitHub Release."""
+    for asset in release.get("assets", []):  # type: ignore[union-attr]
+        if asset.get("name") == asset_name:
+            del_url = f"https://api.github.com/repos/{repo}/releases/assets/{asset['id']}"
+            _api_request(del_url, token, method="DELETE")
+
+    release_id = release["id"]
+    upload_url = (
+        f"https://uploads.github.com/repos/{repo}/releases/{release_id}/assets"
+        f"?name={urllib.parse.quote(asset_name)}"
+    )
+    raw = file_path.read_bytes()
+    status, body = _api_request(
+        upload_url,
+        token,
+        method="POST",
+        raw_bytes=raw,
+        content_type="application/octet-stream",
+        timeout=300,
+    )
+    if status not in (200, 201):
+        raise RuntimeError(f"Upload asset {asset_name} failed ({status}): {body.decode('utf-8', 'ignore')}")
+
+
+def download_asset(
+    repo: str,
+    release: Dict[str, object],
+    asset_name: str,
+    dest_path: Path,
+    token: str,
+) -> bool:
+    """Download an asset from a release dict if present."""
+    asset_id = None
+    for asset in release.get("assets", []):  # type: ignore[union-attr]
+        if asset.get("name") == asset_name:
+            asset_id = asset["id"]
+            break
+    if asset_id is None:
+        return False
+
+    url = f"https://api.github.com/repos/{repo}/releases/assets/{asset_id}"
+    headers = {
+        "Authorization": f"Bearer {token}",
+        "Accept": "application/octet-stream",
+        "X-GitHub-Api-Version": "2022-11-28",
+        "User-Agent": "CaptureGomoku-Sync",
+    }
+    req = urllib.request.Request(url, headers=headers, method="GET")
+    with urllib.request.urlopen(req, timeout=300) as resp:
+        dest_path.parent.mkdir(parents=True, exist_ok=True)
+        dest_path.write_bytes(resp.read())
+    return True
+
+
+def _push_log_file_to_branch(
+    repo: str,
+    branch: str,
+    repo_rel_path: str,
+    file_path: Path,
+    token: str,
+    message: str,
+) -> None:
+    """Upsert a small text log file on branch `branch` via GitHub Contents API."""
+    if not file_path.exists():
+        return
+    # Ensure branch exists (create from default branch HEAD if missing)
+    ref_url = f"https://api.github.com/repos/{repo}/git/ref/heads/{urllib.parse.quote(branch, safe='')}"
+    status, body = _api_request(ref_url, token, method="GET")
+    if status == 404:
+        repo_info_status, repo_info_body = _api_request(f"https://api.github.com/repos/{repo}", token, method="GET")
+        if repo_info_status != 200:
+            return
+        default_br = json.loads(repo_info_body.decode("utf-8")).get("default_branch", "main")
+        base_st, base_body = _api_request(
+            f"https://api.github.com/repos/{repo}/git/ref/heads/{urllib.parse.quote(default_br, safe='')}",
+            token,
+            method="GET",
+        )
+        if base_st != 200:
+            return
+        base_sha = json.loads(base_body.decode("utf-8"))["object"]["sha"]
+        _api_request(
+            f"https://api.github.com/repos/{repo}/git/refs",
+            token,
+            method="POST",
+            json_body={"ref": f"refs/heads/{branch}", "sha": base_sha},
+        )
+
+    contents_url = (
+        f"https://api.github.com/repos/{repo}/contents/{urllib.parse.quote(repo_rel_path)}"
+        f"?ref={urllib.parse.quote(branch, safe='')}"
+    )
+    get_st, get_body = _api_request(contents_url, token, method="GET")
+    existing_sha = json.loads(get_body.decode("utf-8")).get("sha") if get_st == 200 else None
+
+    payload: Dict[str, object] = {
+        "message": message,
+        "content": base64.b64encode(file_path.read_bytes()).decode("ascii"),
+        "branch": branch,
+    }
+    if existing_sha:
+        payload["sha"] = existing_sha
+
+    put_url = f"https://api.github.com/repos/{repo}/contents/{urllib.parse.quote(repo_rel_path)}"
+    _api_request(put_url, token, method="PUT", json_body=payload)
+
+
+def sync_upload_run(
+    repo: str,
+    run_name: str,
+    run_dir: Path,
+    token: str,
+    max_replay_shards: int = 80,
+) -> None:
+    """Upload checkpoints, metrics, and recent replay shards to GitHub Release + log branch."""
+    tag = f"run-{run_name}"
+    release = ensure_release(repo, tag, token)
+
+    ckpt_dir = run_dir / "checkpoints"
+    for name, path in [
+        ("latest.pt", ckpt_dir / "latest.pt"),
+        ("best.pt", ckpt_dir / "best.pt"),
+        ("metrics.jsonl", run_dir / "metrics.jsonl"),
+        ("opening_komi_probe.json", run_dir / "opening_komi_probe.json"),
+    ]:
+        if path.exists():
+            upload_asset(repo, release, path, name, token)
+
+    replay_dir = run_dir / "replay"
+    shards = sorted(replay_dir.glob("iter_*.npz")) if replay_dir.exists() else []
+    if max_replay_shards > 0 and len(shards) > max_replay_shards:
+        shards = shards[-max_replay_shards:]
+    if shards:
+        tar_path = run_dir / "replay_recent.tar.gz"
+        with tarfile.open(tar_path, "w:gz") as tf:
+            for sp in shards:
+                tf.add(sp, arcname=sp.name)
+        upload_asset(repo, release, tar_path, "replay_recent.tar.gz", token)
+        tar_path.unlink(missing_ok=True)
+
+    # Refresh release object not needed; also push tiny metrics to logs/<run_name> branch
+    log_branch = f"logs/{run_name}"
+    _push_log_file_to_branch(
+        repo, log_branch, f"runs/{run_name}/metrics.jsonl", run_dir / "metrics.jsonl", token,
+        f"Update metrics for {run_name}",
+    )
+    _push_log_file_to_branch(
+        repo, log_branch, f"runs/{run_name}/opening_komi_probe.json", run_dir / "opening_komi_probe.json", token,
+        f"Update komi probe for {run_name}",
+    )
+
+
+def sync_restore_run(
+    repo: str,
+    run_name: str,
+    run_dir: Path,
+    token: str,
+) -> bool:
+    """Restore latest checkpoint, metrics, and recent replay shards from GitHub Release."""
+    tag = f"run-{run_name}"
+    url = f"https://api.github.com/repos/{repo}/releases/tags/{urllib.parse.quote(tag)}"
+    status, body = _api_request(url, token, method="GET")
+    if status != 200:
+        return False
+    release = json.loads(body.decode("utf-8"))
+
+    ckpt_dir = run_dir / "checkpoints"
+    replay_dir = run_dir / "replay"
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    replay_dir.mkdir(parents=True, exist_ok=True)
+
+    got_latest = download_asset(repo, release, "latest.pt", ckpt_dir / "latest.pt", token)
+    download_asset(repo, release, "best.pt", ckpt_dir / "best.pt", token)
+    download_asset(repo, release, "metrics.jsonl", run_dir / "metrics.jsonl", token)
+    tar_path = run_dir / "replay_recent.tar.gz"
+    if download_asset(repo, release, "replay_recent.tar.gz", tar_path, token):
+        with tarfile.open(tar_path, "r:gz") as tf:
+            tf.extractall(replay_dir)
+        tar_path.unlink(missing_ok=True)
+    return got_latest

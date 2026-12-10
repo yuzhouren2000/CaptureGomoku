@@ -33,6 +33,7 @@ def build() -> Path:
         "g++",
         "-O3",
         "-march=native",
+        "-fopenmp",
         "-std=c++17",
         "-shared",
         "-fPIC",

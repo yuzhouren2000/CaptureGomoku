@@ -30,10 +30,14 @@ def sample_game_configs(
     num_games: int,
     seed: int = 0,
     allowed_sizes: Optional[List[int]] = None,
+    sizes_per_iter: Optional[int] = None,
     min_reserve: int = 10,
     max_reserve: int = 60,
 ) -> Dict[int, List[Tuple[int, int]]]:
     """Sample (board_size, init_rb, init_rw) configs grouped by board size.
+
+    If `sizes_per_iter` is set (< len(allowed_sizes)), first sample up to `sizes_per_iter`
+    board sizes for this iteration so each bucket stays large for maximum GPU batch efficiency.
 
     Reserve distribution (user-confirmed):
       - 75% equal reserves: R_B == R_W in [min_reserve, max_reserve]
@@ -49,8 +53,16 @@ def sample_game_configs(
         weights = np.array([DEFAULT_SIZE_WEIGHTS.get(s, 1.0) for s in sizes], dtype=np.float64)
     weights /= weights.sum()
 
+    if sizes_per_iter is not None and 0 < sizes_per_iter < len(sizes):
+        active_sizes = rng.choice(sizes, size=sizes_per_iter, replace=False, p=weights)
+        active_w = np.array([DEFAULT_SIZE_WEIGHTS.get(int(s), 1.0) for s in active_sizes], dtype=np.float64)
+        active_w /= active_w.sum()
+    else:
+        active_sizes = sizes
+        active_w = weights
+
     buckets: Dict[int, List[Tuple[int, int]]] = defaultdict(list)
-    chosen_sizes = rng.choice(sizes, size=num_games, p=weights)
+    chosen_sizes = rng.choice(active_sizes, size=num_games, p=active_w)
 
     for s in chosen_sizes:
         n = int(s)
@@ -88,9 +100,10 @@ def generate_selfplay_iteration(
     full_sims: int = 200,
     fast_sims: int = 40,
     full_prob: float = 0.25,
-    num_concurrent: int = 64,
-    parallel_leaves: int = 2,
+    num_concurrent: int = 96,
+    parallel_leaves: int = 4,
     allowed_sizes: Optional[List[int]] = None,
+    sizes_per_iter: Optional[int] = 2,
     seed: int = 42,
 ) -> Dict[str, object]:
     """Run bucketed self-play for one iteration and save compressed .npz shards."""
@@ -98,7 +111,12 @@ def generate_selfplay_iteration(
     t0 = time.perf_counter()
 
     eval_fn = make_batched_nn_eval(model, device, use_amp=True)
-    buckets = sample_game_configs(num_games=num_games, seed=seed + iteration * 1009, allowed_sizes=allowed_sizes)
+    buckets = sample_game_configs(
+        num_games=num_games,
+        seed=seed + iteration * 1009,
+        allowed_sizes=allowed_sizes,
+        sizes_per_iter=sizes_per_iter,
+    )
 
     total_games = 0
     total_samples = 0

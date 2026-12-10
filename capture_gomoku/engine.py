@@ -39,6 +39,9 @@ def make_batched_nn_eval(
     model.eval()
     amp_dtype = torch.float32
     amp_enabled = False
+    if device.type == "cuda":
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.benchmark = True
     if use_amp and device.type == "cuda":
         amp_enabled = True
         amp_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
