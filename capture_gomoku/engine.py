@@ -1,9 +1,10 @@
-"""Unified MCTS & batched NN evaluator interface (C++17 extension with pure-Python fallback)."""
+"""Unified MCTS & batched/async NN evaluator interface (C++17 OpenMP extension + Python fallback)."""
 
 from __future__ import annotations
 
+import copy
 import math
-from typing import Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 import numpy as np
 import torch
 
@@ -28,51 +29,155 @@ EvalFn = Callable[
     [np.ndarray, np.ndarray, np.ndarray, np.ndarray],
     Tuple[np.ndarray, np.ndarray],
 ]
+LaunchFn = Callable[
+    [np.ndarray, np.ndarray, np.ndarray, np.ndarray],
+    Any,
+]
+FinishFn = Callable[[Any], Tuple[np.ndarray, np.ndarray]]
+
+_BATCH_BUCKETS = (16, 32, 64, 96, 128, 192, 256, 384, 512)
+
+
+def get_optimal_amp_dtype(device: torch.device) -> torch.dtype:
+    """Use BF16 only on Ampere+ (SM >= 8.0); use native FP16 on Turing/older (e.g. T4 SM 7.5)."""
+    if device.type != "cuda":
+        return torch.float32
+    major, _ = torch.cuda.get_device_capability(device)
+    return torch.bfloat16 if major >= 8 else torch.float16
+
+
+def _next_bucket(b: int) -> int:
+    for bk in _BATCH_BUCKETS:
+        if b <= bk:
+            return bk
+    return ((b + 63) // 64) * 64
+
+
+def _build_infer_runner(
+    model: torch.nn.Module,
+    device: torch.device,
+    use_amp: bool = True,
+    compile_mode: str = "none",
+):
+    if device.type == "cuda":
+        torch.backends.cuda.matmul.allow_tf32 = True
+        torch.backends.cudnn.benchmark = True
+
+    infer_dtype = get_optimal_amp_dtype(device) if use_amp else torch.float32
+    infer_model = copy.deepcopy(model).to(device=device, dtype=infer_dtype).eval()
+
+    forward_fn = infer_model.infer_mcts
+    use_cg_mark = False
+    if compile_mode and compile_mode != "none" and device.type == "cuda":
+        try:
+            forward_fn = torch.compile(infer_model.infer_mcts, mode=compile_mode, dynamic=False)
+            use_cg_mark = (compile_mode == "reduce-overhead")
+        except Exception as e:
+            print(f"[engine] torch.compile(mode={compile_mode}) fallback to eager: {e}")
+            forward_fn = infer_model.infer_mcts
+            use_cg_mark = False
+
+    pad_batches = (compile_mode in ("default", "reduce-overhead")) and (device.type == "cuda")
+    return infer_dtype, forward_fn, use_cg_mark, pad_batches
+
+
+def make_async_nn_eval(
+    model: torch.nn.Module,
+    device: torch.device,
+    use_amp: bool = True,
+    compile_mode: str = "none",
+) -> Tuple[EvalFn, Optional[LaunchFn], Optional[FinishFn]]:
+    """Create both synchronous `eval_fn` and non-blocking `(launch_fn, finish_fn)` for double-buffering."""
+    infer_dtype, forward_fn, use_cg_mark, pad_batches = _build_infer_runner(
+        model, device, use_amp=use_amp, compile_mode=compile_mode
+    )
+
+    def _run_gpu(
+        sp_np: np.ndarray,
+        gf_np: np.ndarray,
+        ph_np: np.ndarray,
+        lp_np: np.ndarray,
+    ) -> Tuple[torch.Tensor, torch.Tensor, int]:
+        b = int(sp_np.shape[0])
+        target_b = _next_bucket(b) if pad_batches else b
+        n = int(sp_np.shape[2])
+
+        sp_t = torch.from_numpy(np.ascontiguousarray(sp_np))
+        gf_t = torch.from_numpy(np.ascontiguousarray(gf_np))
+        ph_t = torch.from_numpy(np.ascontiguousarray(ph_np))
+        lp_t = torch.from_numpy(np.ascontiguousarray(lp_np))
+
+        if device.type == "cuda":
+            sp_t = sp_t.pin_memory().to(device=device, dtype=infer_dtype, non_blocking=True)
+            gf_t = gf_t.pin_memory().to(device=device, dtype=infer_dtype, non_blocking=True)
+            ph_t = ph_t.pin_memory().to(device=device, dtype=torch.long, non_blocking=True)
+            lp_t = lp_t.pin_memory().to(device=device, dtype=torch.long, non_blocking=True)
+        else:
+            sp_t = sp_t.to(device=device, dtype=infer_dtype)
+            gf_t = gf_t.to(device=device, dtype=infer_dtype)
+            ph_t = ph_t.to(device=device, dtype=torch.long)
+            lp_t = lp_t.to(device=device, dtype=torch.long)
+
+        if target_b > b:
+            pad_n = target_b - b
+            sp_in = torch.cat([sp_t, torch.zeros((pad_n, NUM_SPATIAL_CHANNELS, n, n), device=device, dtype=infer_dtype)], dim=0)
+            gf_in = torch.cat([gf_t, torch.zeros((pad_n, NUM_GLOBAL_FEATURES), device=device, dtype=infer_dtype)], dim=0)
+            ph_in = torch.cat([ph_t, torch.zeros((pad_n,), device=device, dtype=torch.long)], dim=0)
+            lp_in = torch.cat([lp_t, torch.full((pad_n,), -1, device=device, dtype=torch.long)], dim=0)
+        else:
+            sp_in, gf_in, ph_in, lp_in = sp_t, gf_t, ph_t, lp_t
+
+        if use_cg_mark and hasattr(torch, "compiler") and hasattr(torch.compiler, "cudagraph_mark_step_begin"):
+            torch.compiler.cudagraph_mark_step_begin()
+
+        logits, values = forward_fn(sp_in, gf_in, ph_in, lp_in)
+        if use_cg_mark:
+            logits = logits[:b].clone()
+            values = values[:b].clone()
+        else:
+            logits = logits[:b]
+            values = values[:b]
+        return logits, values, b
+
+    def launch_fn(
+        sp_np: np.ndarray,
+        gf_np: np.ndarray,
+        ph_np: np.ndarray,
+        lp_np: np.ndarray,
+    ) -> Tuple[torch.Tensor, torch.Tensor, int]:
+        with torch.inference_mode():
+            return _run_gpu(sp_np, gf_np, ph_np, lp_np)
+
+    def finish_fn(handle: Tuple[torch.Tensor, torch.Tensor, int]) -> Tuple[np.ndarray, np.ndarray]:
+        logits, values, _ = handle
+        return (
+            np.ascontiguousarray(logits.detach().cpu().numpy(), dtype=np.float32),
+            np.ascontiguousarray(values.detach().cpu().numpy(), dtype=np.float32),
+        )
+
+    def eval_fn(
+        sp_np: np.ndarray,
+        gf_np: np.ndarray,
+        ph_np: np.ndarray,
+        lp_np: np.ndarray,
+    ) -> Tuple[np.ndarray, np.ndarray]:
+        with torch.inference_mode():
+            return finish_fn(_run_gpu(sp_np, gf_np, ph_np, lp_np))
+
+    if device.type == "cuda":
+        return eval_fn, launch_fn, finish_fn
+    return eval_fn, None, None
 
 
 def make_batched_nn_eval(
     model: torch.nn.Module,
     device: torch.device,
     use_amp: bool = True,
+    compile_mode: str = "none",
 ) -> EvalFn:
     """Create a batched NN evaluation callable for C++/Python MCTS."""
-    model.eval()
-    amp_dtype = torch.float32
-    amp_enabled = False
-    if device.type == "cuda":
-        torch.backends.cuda.matmul.allow_tf32 = True
-        torch.backends.cudnn.benchmark = True
-    if use_amp and device.type == "cuda":
-        amp_enabled = True
-        amp_dtype = torch.bfloat16 if torch.cuda.is_bf16_supported() else torch.float16
-
-    def eval_fn(
-        spatial_np: np.ndarray,
-        global_np: np.ndarray,
-        phases_np: np.ndarray,
-        last_place_np: np.ndarray,
-    ) -> Tuple[np.ndarray, np.ndarray]:
-        with torch.inference_mode():
-            sp = torch.from_numpy(np.ascontiguousarray(spatial_np)).to(device=device, dtype=torch.float32)
-            gf = torch.from_numpy(np.ascontiguousarray(global_np)).to(device=device, dtype=torch.float32)
-            ph = torch.from_numpy(np.ascontiguousarray(phases_np)).to(device=device, dtype=torch.long)
-            lp = torch.from_numpy(np.ascontiguousarray(last_place_np)).to(device=device, dtype=torch.long)
-            with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=amp_enabled):
-                logits, values = model.infer_mcts(sp, gf, ph, lp)
-            return (
-                np.ascontiguousarray(logits.detach().cpu().numpy(), dtype=np.float32),
-                np.ascontiguousarray(values.detach().cpu().numpy(), dtype=np.float32),
-            )
-
+    eval_fn, _, _ = make_async_nn_eval(model, device, use_amp=use_amp, compile_mode=compile_mode)
     return eval_fn
-
-
-def _to_cpp_game(state: CaptureGomokuState):
-    """Convert Python CaptureGomokuState to CppGame if needed (for single-state search)."""
-    assert _cpp is not None
-    # Replay or construct? If root is fresh, direct init; otherwise fast fallback uses PySearchTree if ply > 0
-    g = _cpp.CppGame(state.n, state.init_reserve_black, state.init_reserve_white)
-    return g
 
 
 class _PyNode:
@@ -109,6 +214,55 @@ class _PyNode:
         self.terminal_val = 0.0
         self.children: List[_PyNode] = []
         self.state = state
+
+
+def prune_policy_from_visits(
+    visits: np.ndarray,
+    q_vals: np.ndarray,
+    priors: np.ndarray,
+    c_puct: float = 1.5,
+) -> np.ndarray:
+    """KataGo Policy Target Pruning: strip forced-playout / Dirichlet exploration visits."""
+    k = len(visits)
+    if k == 0:
+        return np.zeros((0,), dtype=np.float32)
+    root_n = float(np.sum(visits))
+    if root_n <= 4.0:
+        s = float(np.sum(visits))
+        return (visits / s).astype(np.float32) if s > 0 else priors.astype(np.float32)
+
+    best_idx = int(np.argmax(visits))
+    if visits[best_idx] <= 0:
+        return priors.astype(np.float32)
+
+    sqrt_n = math.sqrt(root_n)
+    q_best = float(q_vals[best_idx])
+    target_puct = q_best + c_puct * float(priors[best_idx]) * sqrt_n / (1.0 + float(visits[best_idx]))
+
+    weights = np.zeros(k, dtype=np.float32)
+    weights[best_idx] = float(visits[best_idx])
+
+    for i in range(k):
+        if i == best_idx or visits[i] <= 0:
+            continue
+        q_c = float(q_vals[i])
+        n_forced_max = int(math.floor(math.sqrt(2.0 * float(priors[i]) * root_n)))
+        n_target = int(visits[i])
+        if q_c < target_puct:
+            denom = c_puct * float(priors[i]) * sqrt_n / max(1e-5, target_puct - q_c)
+            n_target = int(math.ceil(denom - 1.0))
+        min_keep = max(0, int(visits[i]) - n_forced_max)
+        pruned = min(int(visits[i]), max(min_keep, n_target))
+        if pruned <= 1 and q_c < q_best and visits[best_idx] > 1:
+            pruned = 0
+        weights[i] = float(pruned)
+
+    wsum = float(np.sum(weights))
+    if wsum <= 0:
+        out = np.zeros(k, dtype=np.float32)
+        out[best_idx] = 1.0
+        return out
+    return (weights / wsum).astype(np.float32)
 
 
 class PySearchTree:
@@ -301,7 +455,7 @@ def run_selfplay_bucket(
     init_rb_list: List[int],
     init_rw_list: List[int],
     eval_fn: EvalFn,
-    num_concurrent: int = 64,
+    num_concurrent: int = 96,
     full_sims: int = 200,
     fast_sims: int = 40,
     full_prob: float = 0.25,
@@ -311,11 +465,16 @@ def run_selfplay_bucket(
     dirichlet_eps: float = 0.25,
     temp_moves: int = 20,
     late_temp: float = 0.15,
-    parallel_leaves: int = 2,
+    parallel_leaves: int = 4,
     max_plies: int = 600,
     seed: int = 42,
+    launch_fn: Optional[LaunchFn] = None,
+    finish_fn: Optional[FinishFn] = None,
+    use_d4_eval: bool = True,
+    use_subtree_reuse: bool = True,
+    use_forced_playouts: bool = True,
 ) -> Dict[str, object]:
-    """Run a bucket of games with board size `n`, using C++ batched MCTS when available."""
+    """Run a bucket of games with board size `n`, using C++ double-buffered batched MCTS when available."""
     if HAS_CPP_ENGINE:
         return _cpp.run_batched_selfplay(
             n=n,
@@ -335,9 +494,13 @@ def run_selfplay_bucket(
             parallel_leaves=parallel_leaves,
             max_plies=max_plies,
             seed=int(seed),
+            launch_fn=launch_fn,
+            finish_fn=finish_fn,
+            use_d4_eval=use_d4_eval,
+            use_subtree_reuse=use_subtree_reuse,
+            use_forced_playouts=use_forced_playouts,
         )
 
-    # Pure-Python fallback (used on local CPU smoke tests when C++ extension is absent)
     rng = np.random.default_rng(seed)
     action_size = n * n + NUM_LINE_ACTIONS
     sp_list, gf_list, pi_list, val_list, aux_list, lp_list, ph_list, tp_list = (
@@ -371,7 +534,7 @@ def run_selfplay_bucket(
             sims = full_sims if is_full else fast_sims
             temp = 1.0 if state.ply < temp_moves else late_temp
             tree = PySearchTree(state, rng)
-            action, _, pi = tree.run(
+            action, root_q, pi = tree.run(
                 eval_fn=counting_eval,
                 num_sims=sims,
                 c_puct=c_puct,
@@ -382,7 +545,7 @@ def run_selfplay_bucket(
                 temperature=temp,
             )
             sp, gf = state.encode_features()
-            ep_samples.append((sp, gf, pi, state.to_play, state.ply, state.last_place_idx, state.phase, 1 if is_full else 0))
+            ep_samples.append((sp, gf, pi, state.to_play, state.ply, state.last_place_idx, state.phase, root_q, 1 if is_full else 0))
             state.step(action)
 
         winner = state.winner if state.done else EMPTY
@@ -398,16 +561,25 @@ def run_selfplay_bucket(
         else:
             draws += 1
 
-        for sp, gf, pi, to_play, ply, lp, ph, tp in ep_samples:
+        ep_len = len(ep_samples)
+        for i_s, (sp, gf, pi, to_play, ply, lp, ph, rq, tp) in enumerate(ep_samples):
             val = 0.0 if winner == EMPTY else (1.0 if winner == to_play else -1.0)
             diff = (b_tot - w_tot) if to_play == BLACK else (w_tot - b_tot)
             aux0 = float(diff) / 20.0
             aux1 = math.log1p(max(0, t_plies - ply)) / 5.0
+            ahead = i_s + 10
+            if ahead < ep_len:
+                f_to_play, f_rq = ep_samples[ahead][3], ep_samples[ahead][7]
+                short_q = f_rq if f_to_play == to_play else -f_rq
+            else:
+                short_q = val
+            short_q = max(-1.0, min(1.0, float(short_q)))
+
             sp_list.append(sp)
             gf_list.append(gf)
             pi_list.append(pi)
             val_list.append(val)
-            aux_list.append([aux0, aux1])
+            aux_list.append([aux0, aux1, short_q])
             lp_list.append(lp)
             ph_list.append(ph)
             tp_list.append(tp)
@@ -419,7 +591,7 @@ def run_selfplay_bucket(
             "global_feats": np.zeros((0, NUM_GLOBAL_FEATURES), dtype=np.float32),
             "policies": np.zeros((0, action_size), dtype=np.float32),
             "values": np.zeros((0,), dtype=np.float32),
-            "aux_targets": np.zeros((0, 2), dtype=np.float32),
+            "aux_targets": np.zeros((0, 3), dtype=np.float32),
             "last_place_idx": np.zeros((0,), dtype=np.int32),
             "phases": np.zeros((0,), dtype=np.int32),
             "train_policy": np.zeros((0,), dtype=np.uint8),

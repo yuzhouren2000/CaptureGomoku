@@ -1,21 +1,20 @@
-"""Replay buffer dataset, D4 symmetry augmentation, and KataGo-style multi-head trainer."""
+"""Incremental dynamic-window replay buffer, D4 augmentation, and KataGo-style trainer."""
 
 from __future__ import annotations
 
-import copy
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import Dict, List, Set, Tuple
 import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from .engine import get_optimal_amp_dtype
 from .game_py import (
     NUM_GLOBAL_FEATURES,
     NUM_LINE_ACTIONS,
     NUM_SPATIAL_CHANNELS,
-    PHASE_CHOOSE_LINE,
     PHASE_PLACE,
     PHASE_REMOVE,
     d4_transform_array,
@@ -25,29 +24,31 @@ from .game_py import (
 
 
 class ReplayBuffer:
-    """In-memory rolling window over .npz self-play shards supporting variable board sizes."""
+    """Incremental dynamic-window buffer over .npz shards supporting mixed board sizes."""
 
-    def __init__(self, max_samples: int = 250_000) -> None:
+    def __init__(self, max_samples: int = 350_000, min_window: int = 25_000) -> None:
         self.max_samples = int(max_samples)
+        self.min_window = int(min_window)
         self.records: List[Dict[str, np.ndarray]] = []
+        self.loaded_files: Set[str] = set()
         self.total_samples = 0
+        self.total_seen_samples = 0
 
-    def load_from_dir(self, replay_dir: Path, max_shards: int = 200) -> int:
+    def load_from_dir(self, replay_dir: Path, max_shards: int = 400) -> int:
         if not replay_dir.exists():
-            return 0
+            return self.total_samples
         files = sorted(replay_dir.glob("iter_*.npz"))
         if max_shards > 0 and len(files) > max_shards:
             files = files[-max_shards:]
 
-        self.records.clear()
-        self.total_samples = 0
-        # Load newest first so we respect max_samples budget cleanly
-        loaded_blocks: List[Dict[str, np.ndarray]] = []
-        acc = 0
-        for fp in reversed(files):
+        for fp in files:
+            key = str(fp.resolve())
+            if key in self.loaded_files:
+                continue
             with np.load(fp) as data:
                 n = int(data["n"])
                 m = int(data["values"].shape[0])
+                self.loaded_files.add(key)
                 if m == 0:
                     continue
                 rec = {
@@ -61,13 +62,14 @@ class ReplayBuffer:
                     "phases": data["phases"],
                     "train_policy": data["train_policy"],
                 }
-                loaded_blocks.append(rec)
-                acc += m
-                if acc >= self.max_samples:
-                    break
-        loaded_blocks.reverse()
-        self.records = loaded_blocks
-        self.total_samples = acc
+                self.records.append(rec)
+                self.total_samples += m
+                self.total_seen_samples += m
+
+        effective_cap = min(self.max_samples, max(self.min_window, int(self.total_seen_samples * 0.45)))
+        while self.total_samples > effective_cap and len(self.records) > 1:
+            removed = self.records.pop(0)
+            self.total_samples -= int(removed["values"].shape[0])
         return self.total_samples
 
     def sample_batch(
@@ -92,7 +94,7 @@ class ReplayBuffer:
         pi_sp_batch = np.zeros((batch_size, max_n * max_n), dtype=np.float32)
         pi_line_batch = np.zeros((batch_size, NUM_LINE_ACTIONS), dtype=np.float32)
         val_batch = np.zeros((batch_size,), dtype=np.float32)
-        aux_batch = np.zeros((batch_size, 2), dtype=np.float32)
+        aux_batch = np.zeros((batch_size, 3), dtype=np.float32)
         lp_batch = np.full((batch_size,), -1, dtype=np.int64)
         ph_batch = np.zeros((batch_size,), dtype=np.int64)
         tp_batch = np.zeros((batch_size,), dtype=np.float32)
@@ -133,8 +135,14 @@ class ReplayBuffer:
             pi_sp_batch[b_i] = pi_sp_grid.reshape(max_n * max_n)
             pi_line_batch[b_i] = pi[nn:]
 
-            val_batch[b_i] = float(rec["values"][si])
-            aux_batch[b_i] = rec["aux_targets"][si]
+            v = float(rec["values"][si])
+            val_batch[b_i] = v
+            aux_row = rec["aux_targets"][si]
+            if aux_row.shape[0] >= 3:
+                aux_batch[b_i] = aux_row[:3]
+            else:
+                aux_batch[b_i, :2] = aux_row[:2]
+                aux_batch[b_i, 2] = v
             lp_batch[b_i] = lp_padded
             ph_batch[b_i] = int(rec["phases"][si])
             tp_batch[b_i] = float(rec["train_policy"][si])
@@ -177,7 +185,7 @@ def train_steps(
     rng = np.random.default_rng(seed + global_step)
 
     amp_enabled = device.type == "cuda"
-    amp_dtype = torch.bfloat16 if (amp_enabled and torch.cuda.is_bf16_supported()) else torch.float16
+    amp_dtype = get_optimal_amp_dtype(device)
     use_scaler = amp_enabled and (amp_dtype == torch.float16)
     scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
 
@@ -187,7 +195,7 @@ def train_steps(
     tot_val = 0.0
     tot_aux = 0.0
 
-    for s in range(num_steps):
+    for _ in range(num_steps):
         batch = buffer.sample_batch(batch_size=batch_size, rng=rng, augment_d4=True)
         spatial = batch["spatial"].to(device, non_blocking=True)
         board_mask = batch["board_mask"].to(device, non_blocking=True)
@@ -209,7 +217,6 @@ def train_steps(
                 last_place_idx=last_place_idx,
             )
 
-        # Compute exact losses in fp32
         mask_flat = board_mask.reshape(spatial.shape[0], -1) > 0.5
         place_logits = out["place_logits"].float().masked_fill(~mask_flat, -1e9)
         remove_logits = out["remove_logits"].float().masked_fill(~mask_flat, -1e9)
@@ -237,7 +244,8 @@ def train_steps(
         aux_pred = out["aux_pred"].float()
         aux_diff_loss = F.smooth_l1_loss(aux_pred[:, 0], aux_targets[:, 0])
         aux_ply_loss = F.smooth_l1_loss(aux_pred[:, 1], aux_targets[:, 1])
-        aux_loss = 0.15 * aux_diff_loss + 0.05 * aux_ply_loss
+        aux_short_q_loss = F.mse_loss(torch.tanh(aux_pred[:, 2]), aux_targets[:, 2])
+        aux_loss = 0.15 * aux_diff_loss + 0.05 * aux_ply_loss + 0.25 * aux_short_q_loss
 
         loss = policy_loss + 1.5 * value_loss + aux_loss
 

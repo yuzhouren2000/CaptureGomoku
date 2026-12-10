@@ -23,6 +23,7 @@ namespace {
 
 struct PendingLeaf {
     int slot;
+    int sym;
     std::vector<int> path;
 };
 
@@ -33,11 +34,11 @@ struct SelfPlaySlot {
     bool is_full_search = false;
     bool move_active = false;
     bool finished = true;
+    bool tree_valid = false;
     std::vector<RecordedSample> ep_samples;
 };
 
-inline py::tuple call_eval_fn(
-    const py::function& eval_fn,
+inline py::tuple build_eval_tensors(
     int b,
     int n,
     const std::vector<float>& spatial_buf,
@@ -50,12 +51,25 @@ inline py::tuple call_eval_fn(
     py::array_t<int32_t> ph_arr({b});
     py::array_t<int32_t> lp_arr({b});
 
-    std::memcpy(sp_arr.mutable_data(), spatial_buf.data(), spatial_buf.size() * sizeof(float));
-    std::memcpy(gf_arr.mutable_data(), global_buf.data(), global_buf.size() * sizeof(float));
-    std::memcpy(ph_arr.mutable_data(), phase_buf.data(), phase_buf.size() * sizeof(int32_t));
-    std::memcpy(lp_arr.mutable_data(), last_place_buf.data(), last_place_buf.size() * sizeof(int32_t));
+    std::memcpy(sp_arr.mutable_data(), spatial_buf.data(), static_cast<size_t>(b) * NUM_SPATIAL_CHANNELS * n * n * sizeof(float));
+    std::memcpy(gf_arr.mutable_data(), global_buf.data(), static_cast<size_t>(b) * NUM_GLOBAL_FEATURES * sizeof(float));
+    std::memcpy(ph_arr.mutable_data(), phase_buf.data(), static_cast<size_t>(b) * sizeof(int32_t));
+    std::memcpy(lp_arr.mutable_data(), last_place_buf.data(), static_cast<size_t>(b) * sizeof(int32_t));
 
-    return eval_fn(sp_arr, gf_arr, ph_arr, lp_arr).cast<py::tuple>();
+    return py::make_tuple(sp_arr, gf_arr, ph_arr, lp_arr);
+}
+
+inline py::tuple call_eval_fn(
+    const py::function& eval_fn,
+    int b,
+    int n,
+    const std::vector<float>& spatial_buf,
+    const std::vector<float>& global_buf,
+    const std::vector<int32_t>& phase_buf,
+    const std::vector<int32_t>& last_place_buf
+) {
+    py::tuple args = build_eval_tensors(b, n, spatial_buf, global_buf, phase_buf, last_place_buf);
+    return eval_fn(args[0], args[1], args[2], args[3]).cast<py::tuple>();
 }
 
 py::dict run_batched_selfplay(
@@ -75,7 +89,12 @@ py::dict run_batched_selfplay(
     float late_temp,
     int parallel_leaves,
     int max_plies,
-    uint64_t seed
+    uint64_t seed,
+    py::object launch_fn_obj = py::none(),
+    py::object finish_fn_obj = py::none(),
+    bool use_d4_eval = true,
+    bool use_subtree_reuse = true,
+    bool use_forced_playouts = true
 ) {
     if (init_rb_list.size() != init_rw_list.size() || init_rb_list.empty()) {
         throw std::invalid_argument("init_rb_list and init_rw_list must be non-empty and equal length");
@@ -85,6 +104,10 @@ py::dict run_batched_selfplay(
     int nn = n * n;
     int action_size = nn + NUM_LINE_ACTIONS;
     int sp_stride = NUM_SPATIAL_CHANNELS * nn;
+
+    bool use_async = (!launch_fn_obj.is_none() && !finish_fn_obj.is_none() && slots_n >= 4);
+    py::function launch_fn = use_async ? launch_fn_obj.cast<py::function>() : py::function();
+    py::function finish_fn = use_async ? finish_fn_obj.cast<py::function>() : py::function();
 
     std::mt19937_64 rng(seed);
     std::uniform_real_distribution<float> uni01(0.0f, 1.0f);
@@ -98,10 +121,12 @@ py::dict run_batched_selfplay(
             slots[g].ep_samples.clear();
             slots[g].move_active = false;
             slots[g].finished = false;
+            slots[g].tree_valid = false;
             ++next_game_idx;
         } else {
             slots[g].finished = true;
             slots[g].move_active = false;
+            slots[g].tree_valid = false;
         }
     };
 
@@ -126,11 +151,21 @@ py::dict run_batched_selfplay(
         else if (winner == WHITE) ds.white_wins += 1;
         else ds.draws += 1;
 
-        for (const auto& s : sl.ep_samples) {
+        int ep_len = static_cast<int>(sl.ep_samples.size());
+        for (int idx = 0; idx < ep_len; ++idx) {
+            const auto& s = sl.ep_samples[idx];
             float val = (winner == EMPTY) ? 0.0f : ((winner == s.to_play) ? 1.0f : -1.0f);
             int diff = (s.to_play == BLACK) ? (b_tot - w_tot) : (w_tot - b_tot);
             float aux0 = static_cast<float>(diff) / 20.0f;
             float aux1 = std::log1p(static_cast<float>(std::max(0, total_plies_game - s.ply))) / 5.0f;
+
+            float short_q = val;
+            int ahead = idx + 10;
+            if (ahead < ep_len) {
+                const auto& fut = sl.ep_samples[ahead];
+                short_q = (fut.to_play == s.to_play) ? fut.root_q : -fut.root_q;
+            }
+            short_q = std::max(-1.0f, std::min(1.0f, short_q));
 
             ds.spatial.insert(ds.spatial.end(), s.spatial.begin(), s.spatial.end());
             ds.global_feats.insert(ds.global_feats.end(), s.global_feats.begin(), s.global_feats.end());
@@ -138,6 +173,7 @@ py::dict run_batched_selfplay(
             ds.values.push_back(val);
             ds.aux_targets.push_back(aux0);
             ds.aux_targets.push_back(aux1);
+            ds.aux_targets.push_back(short_q);
             ds.last_place_idx.push_back(static_cast<int32_t>(s.last_place_idx));
             ds.phases.push_back(static_cast<int32_t>(s.phase));
             ds.train_policy.push_back(s.train_policy);
@@ -156,92 +192,142 @@ py::dict run_batched_selfplay(
                 break;
             }
             if (legal_buf.size() == 1) {
-                sl.state.step(legal_buf[0]);
+                int forced_a = legal_buf[0];
+                sl.state.step(forced_a);
+                if (use_subtree_reuse && sl.tree_valid) {
+                    sl.tree_valid = sl.tree.advance_root(forced_a, sl.state);
+                }
                 continue;
             }
             sl.is_full_search = (uni01(rng) < full_prob);
-            sl.target_sims = sl.is_full_search ? full_sims : fast_sims;
-            sl.tree.reset(sl.state);
+            if (!use_subtree_reuse || !sl.tree_valid) {
+                sl.tree.reset(sl.state);
+                sl.tree_valid = true;
+            }
+            int reused_v = sl.tree.nodes[0].visits;
+            if (sl.is_full_search) {
+                if (sl.tree.nodes[0].expanded) {
+                    sl.tree.apply_root_dirichlet(dirichlet_alpha_scale, dirichlet_eps, rng);
+                }
+                sl.target_sims = std::max(full_sims, reused_v + std::max(16, full_sims / 2));
+            } else {
+                sl.target_sims = std::max(fast_sims, reused_v + std::max(8, fast_sims / 2));
+            }
             sl.move_active = true;
             return;
         }
         flush_episode(g);
     };
 
-    std::vector<PendingLeaf> pending;
-    std::vector<float> sp_batch;
-    std::vector<float> gf_batch;
-    std::vector<int32_t> ph_batch;
-    std::vector<int32_t> lp_batch;
-    std::vector<int> tmp_path;
+    struct GroupBatch {
+        int g_start = 0;
+        int g_end = 0;
+        std::vector<PendingLeaf> pending;
+        std::vector<int> leaf_state_indices;
+        std::vector<float> sp_batch;
+        std::vector<float> gf_batch;
+        std::vector<int32_t> ph_batch;
+        std::vector<int32_t> lp_batch;
+        std::vector<float> unperm_logits;
+        py::object async_handle = py::none();
+    };
 
-    while (true) {
+    int num_groups = use_async ? 2 : 1;
+    std::vector<GroupBatch> groups(num_groups);
+    if (use_async) {
+        int mid = slots_n / 2;
+        groups[0].g_start = 0;
+        groups[0].g_end = mid;
+        groups[1].g_start = mid;
+        groups[1].g_end = slots_n;
+    } else {
+        groups[0].g_start = 0;
+        groups[0].g_end = slots_n;
+    }
+
+    std::vector<int> tmp_path;
+    bool use_vloss = (parallel_leaves > 1);
+
+    auto prepare_group = [&](GroupBatch& gb) -> bool {
         bool any_active = false;
-        for (int g = 0; g < slots_n; ++g) {
+        for (int g = gb.g_start; g < gb.g_end; ++g) {
             if (!slots[g].finished && !slots[g].move_active) {
                 prepare_move(g);
             }
-            if (!slots[g].finished) {
-                any_active = true;
-            }
+            if (!slots[g].finished) any_active = true;
         }
-        if (!any_active) break;
+        gb.pending.clear();
+        gb.leaf_state_indices.clear();
+        if (!any_active) return false;
 
-        pending.clear();
-        std::vector<int> leaf_state_indices;
-
-        bool use_vloss = (parallel_leaves > 1);
-        for (int g = 0; g < slots_n; ++g) {
+        for (int g = gb.g_start; g < gb.g_end; ++g) {
             SelfPlaySlot& sl = slots[g];
             if (sl.finished || !sl.move_active) continue;
             if (sl.tree.nodes[0].visits >= sl.target_sims) continue;
 
-            int k = sl.tree.nodes[0].expanded ? std::min(parallel_leaves, sl.target_sims - sl.tree.nodes[0].visits) : 1;
+            int k = sl.tree.nodes[0].expanded
+                ? std::min(parallel_leaves, sl.target_sims - sl.tree.nodes[0].visits)
+                : 1;
+            bool force_root = use_forced_playouts && sl.is_full_search;
             for (int l = 0; l < k; ++l) {
-                if (sl.tree.select_leaf(tmp_path, c_puct, fpu_reduction, use_vloss)) {
+                if (sl.tree.select_leaf(tmp_path, c_puct, fpu_reduction, use_vloss, force_root)) {
                     int leaf_id = tmp_path.back();
                     sl.tree.get_or_build_state(leaf_id);
-                    leaf_state_indices.push_back(sl.tree.state_idx[leaf_id]);
-                    pending.push_back(PendingLeaf{g, tmp_path});
+                    gb.leaf_state_indices.push_back(sl.tree.state_idx[leaf_id]);
+                    int sym = use_d4_eval ? static_cast<int>(rng() & 7ULL) : 0;
+                    gb.pending.push_back(PendingLeaf{g, sym, tmp_path});
                 }
             }
         }
 
-        if (!pending.empty()) {
-            int b = static_cast<int>(pending.size());
-            sp_batch.resize(static_cast<size_t>(b) * sp_stride);
-            gf_batch.resize(static_cast<size_t>(b) * NUM_GLOBAL_FEATURES);
-            ph_batch.resize(b);
-            lp_batch.resize(b);
+        if (!gb.pending.empty()) {
+            int b = static_cast<int>(gb.pending.size());
+            gb.sp_batch.resize(static_cast<size_t>(b) * sp_stride);
+            gb.gf_batch.resize(static_cast<size_t>(b) * NUM_GLOBAL_FEATURES);
+            gb.ph_batch.resize(b);
+            gb.lp_batch.resize(b);
 
 #ifdef _OPENMP
 #pragma omp parallel for schedule(static) if (b >= 16)
 #endif
             for (int i = 0; i < b; ++i) {
-                const GameState& lst = slots[pending[i].slot].tree.states[leaf_state_indices[i]];
-                lst.encode_features(
-                    sp_batch.data() + static_cast<size_t>(i) * sp_stride,
-                    gf_batch.data() + static_cast<size_t>(i) * NUM_GLOBAL_FEATURES
+                const PendingLeaf& pl = gb.pending[i];
+                const GameState& lst = slots[pl.slot].tree.states[gb.leaf_state_indices[i]];
+                int lp_d4 = lst.encode_features_d4(
+                    pl.sym,
+                    gb.sp_batch.data() + static_cast<size_t>(i) * sp_stride,
+                    gb.gf_batch.data() + static_cast<size_t>(i) * NUM_GLOBAL_FEATURES
                 );
-                ph_batch[i] = static_cast<int32_t>(lst.phase);
-                lp_batch[i] = static_cast<int32_t>(lst.last_place_idx);
+                gb.ph_batch[i] = static_cast<int32_t>(lst.phase);
+                gb.lp_batch[i] = static_cast<int32_t>(lp_d4);
             }
+        }
+        return true;
+    };
 
+    auto apply_group_results = [&](GroupBatch& gb, py::tuple res) {
+        if (!gb.pending.empty()) {
+            int b = static_cast<int>(gb.pending.size());
             ds.total_nn_evals += b;
-            py::tuple res = call_eval_fn(eval_fn, b, n, sp_batch, gf_batch, ph_batch, lp_batch);
             auto logits_arr = res[0].cast<py::array_t<float, py::array::c_style | py::array::forcecast>>();
             auto vals_arr = res[1].cast<py::array_t<float, py::array::c_style | py::array::forcecast>>();
             const float* logits_ptr = logits_arr.data();
             const float* vals_ptr = vals_arr.data();
 
+            gb.unperm_logits.resize(action_size);
             for (int i = 0; i < b; ++i) {
-                const PendingLeaf& pl = pending[i];
+                const PendingLeaf& pl = gb.pending[i];
                 SelfPlaySlot& sl = slots[pl.slot];
                 int leaf_id = pl.path.back();
                 bool add_noise = (leaf_id == 0) && sl.is_full_search;
+                const float* l_src = logits_ptr + static_cast<size_t>(i) * action_size;
+                if (pl.sym != 0) {
+                    unpermute_logits_d4(pl.sym, n, l_src, gb.unperm_logits.data());
+                    l_src = gb.unperm_logits.data();
+                }
                 sl.tree.expand_node(
                     leaf_id,
-                    logits_ptr + static_cast<size_t>(i) * action_size,
+                    l_src,
                     action_size,
                     add_noise,
                     dirichlet_alpha_scale,
@@ -252,7 +338,7 @@ py::dict run_batched_selfplay(
             }
         }
 
-        for (int g = 0; g < slots_n; ++g) {
+        for (int g = gb.g_start; g < gb.g_end; ++g) {
             SelfPlaySlot& sl = slots[g];
             if (sl.finished || !sl.move_active) continue;
             if (sl.tree.nodes[0].visits >= sl.target_sims) {
@@ -260,19 +346,80 @@ py::dict run_batched_selfplay(
                 rec.spatial.resize(sp_stride);
                 rec.global_feats.resize(NUM_GLOBAL_FEATURES);
                 sl.state.encode_features(rec.spatial.data(), rec.global_feats.data());
-                sl.tree.extract_root_policy(action_size, rec.policy);
+                sl.tree.extract_root_policy_pruned(action_size, c_puct, sl.is_full_search && use_forced_playouts, rec.policy);
                 rec.to_play = sl.state.to_play;
                 rec.ply = sl.state.ply;
                 rec.last_place_idx = sl.state.last_place_idx;
                 rec.phase = sl.state.phase;
+                rec.root_q = (sl.tree.nodes[0].visits > 0)
+                    ? static_cast<float>(sl.tree.nodes[0].value_sum / sl.tree.nodes[0].visits)
+                    : 0.0f;
                 rec.train_policy = sl.is_full_search ? 1 : 0;
                 sl.ep_samples.push_back(std::move(rec));
 
                 float temp = (sl.state.ply < temp_moves) ? 1.0f : late_temp;
                 int action = sl.tree.pick_action(temp, rng);
                 sl.state.step(action);
+                if (use_subtree_reuse) {
+                    sl.tree_valid = sl.tree.advance_root(action, sl.state);
+                } else {
+                    sl.tree_valid = false;
+                }
                 sl.move_active = false;
             }
+        }
+    };
+
+    if (!use_async) {
+        while (prepare_group(groups[0])) {
+            if (!groups[0].pending.empty()) {
+                int b = static_cast<int>(groups[0].pending.size());
+                py::tuple res = call_eval_fn(
+                    eval_fn, b, n, groups[0].sp_batch, groups[0].gf_batch, groups[0].ph_batch, groups[0].lp_batch
+                );
+                apply_group_results(groups[0], res);
+            } else {
+                apply_group_results(groups[0], py::tuple());
+            }
+        }
+    } else {
+        auto launch_group = [&](GroupBatch& gb) {
+            if (!gb.pending.empty()) {
+                int b = static_cast<int>(gb.pending.size());
+                py::tuple args = build_eval_tensors(b, n, gb.sp_batch, gb.gf_batch, gb.ph_batch, gb.lp_batch);
+                gb.async_handle = launch_fn(args[0], args[1], args[2], args[3]);
+            } else {
+                gb.async_handle = py::none();
+            }
+        };
+
+        bool active0 = prepare_group(groups[0]);
+        if (active0) launch_group(groups[0]);
+        bool active1 = prepare_group(groups[1]);
+
+        int cur = 0;
+        while (active0 || active1) {
+            int nxt = 1 - cur;
+            bool cur_active = (cur == 0) ? active0 : active1;
+            bool nxt_active = (nxt == 0) ? active0 : active1;
+
+            if (cur_active) {
+                py::tuple res = groups[cur].async_handle.is_none()
+                    ? py::tuple()
+                    : finish_fn(groups[cur].async_handle).cast<py::tuple>();
+                groups[cur].async_handle = py::none();
+
+                if (nxt_active) {
+                    launch_group(groups[nxt]);
+                }
+                apply_group_results(groups[cur], res);
+                bool still_active = prepare_group(groups[cur]);
+                if (cur == 0) active0 = still_active;
+                else active1 = still_active;
+            } else if (nxt_active) {
+                launch_group(groups[nxt]);
+            }
+            cur = nxt;
         }
     }
 
@@ -281,7 +428,7 @@ py::dict run_batched_selfplay(
     py::array_t<float> out_gf({m, NUM_GLOBAL_FEATURES});
     py::array_t<float> out_pi({m, action_size});
     py::array_t<float> out_val({m});
-    py::array_t<float> out_aux({m, 2});
+    py::array_t<float> out_aux({m, 3});
     py::array_t<int32_t> out_lp({m});
     py::array_t<int32_t> out_ph({m});
     py::array_t<uint8_t> out_tp({m});
@@ -342,6 +489,7 @@ py::tuple run_single_mcts(
     tree.reset(root_state);
 
     std::vector<std::vector<int>> paths;
+    std::vector<int> leaf_state_indices;
     std::vector<float> sp_batch;
     std::vector<float> gf_batch;
     std::vector<int32_t> ph_batch;
@@ -355,29 +503,33 @@ py::tuple run_single_mcts(
     while (tree.nodes[0].visits < num_sims && iters < max_iters) {
         ++iters;
         paths.clear();
-        sp_batch.clear();
-        gf_batch.clear();
-        ph_batch.clear();
-        lp_batch.clear();
+        leaf_state_indices.clear();
 
         int k = tree.nodes[0].expanded ? std::min(parallel_leaves, num_sims - tree.nodes[0].visits) : 1;
         for (int l = 0; l < k; ++l) {
-            if (tree.select_leaf(tmp_path, c_puct, fpu_reduction, use_vloss)) {
+            if (tree.select_leaf(tmp_path, c_puct, fpu_reduction, use_vloss, false)) {
                 int leaf_id = tmp_path.back();
-                const GameState& lst = tree.get_or_build_state(leaf_id);
-                size_t sp_off = sp_batch.size();
-                size_t gf_off = gf_batch.size();
-                sp_batch.resize(sp_off + sp_stride);
-                gf_batch.resize(gf_off + NUM_GLOBAL_FEATURES);
-                lst.encode_features(sp_batch.data() + sp_off, gf_batch.data() + gf_off);
-                ph_batch.push_back(static_cast<int32_t>(lst.phase));
-                lp_batch.push_back(static_cast<int32_t>(lst.last_place_idx));
+                tree.get_or_build_state(leaf_id);
+                leaf_state_indices.push_back(tree.state_idx[leaf_id]);
                 paths.push_back(tmp_path);
             }
         }
 
         if (!paths.empty()) {
             int b = static_cast<int>(paths.size());
+            sp_batch.resize(static_cast<size_t>(b) * sp_stride);
+            gf_batch.resize(static_cast<size_t>(b) * NUM_GLOBAL_FEATURES);
+            ph_batch.resize(b);
+            lp_batch.resize(b);
+            for (int i = 0; i < b; ++i) {
+                const GameState& lst = tree.states[leaf_state_indices[i]];
+                lst.encode_features(
+                    sp_batch.data() + static_cast<size_t>(i) * sp_stride,
+                    gf_batch.data() + static_cast<size_t>(i) * NUM_GLOBAL_FEATURES
+                );
+                ph_batch[i] = static_cast<int32_t>(lst.phase);
+                lp_batch[i] = static_cast<int32_t>(lst.last_place_idx);
+            }
             py::tuple res = call_eval_fn(eval_fn, b, n, sp_batch, gf_batch, ph_batch, lp_batch);
             auto logits_arr = res[0].cast<py::array_t<float, py::array::c_style | py::array::forcecast>>();
             auto vals_arr = res[1].cast<py::array_t<float, py::array::c_style | py::array::forcecast>>();
@@ -402,7 +554,7 @@ py::tuple run_single_mcts(
     }
 
     std::vector<float> pi;
-    tree.extract_root_policy(action_size, pi);
+    tree.extract_root_policy_pruned(action_size, c_puct, false, pi);
     int action = tree.pick_action(temperature, rng);
     float root_val = (tree.nodes[0].visits > 0)
         ? static_cast<float>(tree.nodes[0].value_sum / tree.nodes[0].visits)
@@ -498,6 +650,7 @@ py::dict run_eval_match(
     };
 
     std::vector<PendingLeaf> pending_a, pending_b;
+    std::vector<int> lsi_a, lsi_b;
     std::vector<float> sp_a, gf_a, sp_b, gf_b;
     std::vector<int32_t> ph_a, lp_a, ph_b, lp_b;
     std::vector<int> tmp_path;
@@ -513,10 +666,8 @@ py::dict run_eval_match(
         }
         if (!any_active) break;
 
-        pending_a.clear();
-        pending_b.clear();
-        sp_a.clear(); gf_a.clear(); ph_a.clear(); lp_a.clear();
-        sp_b.clear(); gf_b.clear(); ph_b.clear(); lp_b.clear();
+        pending_a.clear(); lsi_a.clear();
+        pending_b.clear(); lsi_b.clear();
 
         for (int g = 0; g < total_games; ++g) {
             MatchSlot& sl = slots[g];
@@ -526,21 +677,16 @@ py::dict run_eval_match(
             bool is_a_turn = ((sl.state.to_play == BLACK) == sl.a_is_black);
             int k = sl.tree.nodes[0].expanded ? std::min(parallel_leaves, num_sims - sl.tree.nodes[0].visits) : 1;
             for (int l = 0; l < k; ++l) {
-                if (sl.tree.select_leaf(tmp_path, c_puct, fpu_reduction, use_vloss)) {
+                if (sl.tree.select_leaf(tmp_path, c_puct, fpu_reduction, use_vloss, false)) {
                     int leaf_id = tmp_path.back();
-                    const GameState& lst = sl.tree.get_or_build_state(leaf_id);
+                    sl.tree.get_or_build_state(leaf_id);
+                    int si = sl.tree.state_idx[leaf_id];
                     if (is_a_turn) {
-                        size_t so = sp_a.size(), go = gf_a.size();
-                        sp_a.resize(so + sp_stride); gf_a.resize(go + NUM_GLOBAL_FEATURES);
-                        lst.encode_features(sp_a.data() + so, gf_a.data() + go);
-                        ph_a.push_back(lst.phase); lp_a.push_back(lst.last_place_idx);
-                        pending_a.push_back(PendingLeaf{g, tmp_path});
+                        lsi_a.push_back(si);
+                        pending_a.push_back(PendingLeaf{g, 0, tmp_path});
                     } else {
-                        size_t so = sp_b.size(), go = gf_b.size();
-                        sp_b.resize(so + sp_stride); gf_b.resize(go + NUM_GLOBAL_FEATURES);
-                        lst.encode_features(sp_b.data() + so, gf_b.data() + go);
-                        ph_b.push_back(lst.phase); lp_b.push_back(lst.last_place_idx);
-                        pending_b.push_back(PendingLeaf{g, tmp_path});
+                        lsi_b.push_back(si);
+                        pending_b.push_back(PendingLeaf{g, 0, tmp_path});
                     }
                 }
             }
@@ -548,12 +694,29 @@ py::dict run_eval_match(
 
         auto process_batch = [&](const py::function& fn,
                                  std::vector<PendingLeaf>& pend,
-                                 const std::vector<float>& sp,
-                                 const std::vector<float>& gf,
-                                 const std::vector<int32_t>& ph,
-                                 const std::vector<int32_t>& lp) {
+                                 const std::vector<int>& lsi,
+                                 std::vector<float>& sp,
+                                 std::vector<float>& gf,
+                                 std::vector<int32_t>& ph,
+                                 std::vector<int32_t>& lp) {
             if (pend.empty()) return;
             int b = static_cast<int>(pend.size());
+            sp.resize(static_cast<size_t>(b) * sp_stride);
+            gf.resize(static_cast<size_t>(b) * NUM_GLOBAL_FEATURES);
+            ph.resize(b);
+            lp.resize(b);
+#ifdef _OPENMP
+#pragma omp parallel for schedule(static) if (b >= 16)
+#endif
+            for (int i = 0; i < b; ++i) {
+                const GameState& lst = slots[pend[i].slot].tree.states[lsi[i]];
+                lst.encode_features(
+                    sp.data() + static_cast<size_t>(i) * sp_stride,
+                    gf.data() + static_cast<size_t>(i) * NUM_GLOBAL_FEATURES
+                );
+                ph[i] = lst.phase;
+                lp[i] = lst.last_place_idx;
+            }
             total_nn_evals += b;
             py::tuple res = call_eval_fn(fn, b, n, sp, gf, ph, lp);
             auto logits_arr = res[0].cast<py::array_t<float, py::array::c_style | py::array::forcecast>>();
@@ -575,8 +738,8 @@ py::dict run_eval_match(
             }
         };
 
-        process_batch(eval_fn_a, pending_a, sp_a, gf_a, ph_a, lp_a);
-        process_batch(eval_fn_b, pending_b, sp_b, gf_b, ph_b, lp_b);
+        process_batch(eval_fn_a, pending_a, lsi_a, sp_a, gf_a, ph_a, lp_a);
+        process_batch(eval_fn_b, pending_b, lsi_b, sp_b, gf_b, ph_b, lp_b);
 
         for (int g = 0; g < total_games; ++g) {
             MatchSlot& sl = slots[g];
@@ -602,7 +765,7 @@ py::dict run_eval_match(
 }  // namespace
 
 PYBIND11_MODULE(_capture_gomoku_cpp, m) {
-    m.doc() = "C++17 CaptureGomoku game and batched MCTS engine";
+    m.doc() = "C++17 CaptureGomoku game and double-buffered batched MCTS engine";
 
     py::class_<GameState>(m, "CppGame")
         .def(py::init<int, int, int>(), py::arg("n") = 15, py::arg("init_reserve_black") = 30, py::arg("init_reserve_white") = 30)
@@ -639,7 +802,23 @@ PYBIND11_MODULE(_capture_gomoku_cpp, m) {
             py::array_t<float> gf({NUM_GLOBAL_FEATURES});
             s.encode_features(sp.mutable_data(), gf.mutable_data());
             return py::make_tuple(sp, gf);
-        });
+        })
+        .def("encode_features_d4", [](const GameState& s, int sym) {
+            py::array_t<float> sp({NUM_SPATIAL_CHANNELS, s.n, s.n});
+            py::array_t<float> gf({NUM_GLOBAL_FEATURES});
+            int lp = s.encode_features_d4(sym, sp.mutable_data(), gf.mutable_data());
+            return py::make_tuple(sp, gf, lp);
+        }, py::arg("sym"));
+
+    m.def("unpermute_logits_d4", [](int sym, int n, py::array_t<float, py::array::c_style | py::array::forcecast> logits_in) {
+        int action_size = n * n + NUM_LINE_ACTIONS;
+        if (logits_in.size() != action_size) {
+            throw std::invalid_argument("Invalid logits length for unpermute_logits_d4");
+        }
+        py::array_t<float> out({action_size});
+        unpermute_logits_d4(sym, n, logits_in.data(), out.mutable_data());
+        return out;
+    }, py::arg("sym"), py::arg("n"), py::arg("logits_in"));
 
     m.def("run_single_mcts", &run_single_mcts,
           py::arg("root_state"),
@@ -659,7 +838,7 @@ PYBIND11_MODULE(_capture_gomoku_cpp, m) {
           py::arg("init_rb_list"),
           py::arg("init_rw_list"),
           py::arg("eval_fn"),
-          py::arg("num_concurrent") = 64,
+          py::arg("num_concurrent") = 96,
           py::arg("full_sims") = 200,
           py::arg("fast_sims") = 40,
           py::arg("full_prob") = 0.25f,
@@ -669,9 +848,14 @@ PYBIND11_MODULE(_capture_gomoku_cpp, m) {
           py::arg("dirichlet_eps") = 0.25f,
           py::arg("temp_moves") = 20,
           py::arg("late_temp") = 0.15f,
-          py::arg("parallel_leaves") = 2,
+          py::arg("parallel_leaves") = 4,
           py::arg("max_plies") = 600,
-          py::arg("seed") = 42ULL);
+          py::arg("seed") = 42ULL,
+          py::arg("launch_fn") = py::none(),
+          py::arg("finish_fn") = py::none(),
+          py::arg("use_d4_eval") = true,
+          py::arg("use_subtree_reuse") = true,
+          py::arg("use_forced_playouts") = true);
 
     m.def("run_eval_match", &run_eval_match,
           py::arg("n"),

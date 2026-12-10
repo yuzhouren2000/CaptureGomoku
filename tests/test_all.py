@@ -24,7 +24,13 @@ from capture_gomoku import (
     d4_transform_coord,
     d4_transform_policy,
 )
-from capture_gomoku.engine import HAS_CPP_ENGINE, PySearchTree
+from capture_gomoku.engine import (
+    HAS_CPP_ENGINE,
+    PySearchTree,
+    prune_policy_from_visits,
+    run_selfplay_bucket,
+    make_batched_nn_eval,
+)
 from capture_gomoku.model import CaptureGomokuNet
 from capture_gomoku.pipeline import run_pipeline
 
@@ -236,6 +242,27 @@ class TestModelAndSymmetry(unittest.TestCase):
         self.assertLess((out9["line_logits"] - out15["line_logits"]).abs().max().item(), 1e-4)
         self.assertLess((out9["value_logit"] - out15["value_logit"]).abs().max().item(), 1e-4)
         self.assertLess((out9["aux_pred"] - out15["aux_pred"]).abs().max().item(), 1e-4)
+        self.assertEqual(out9["aux_pred"].shape, (1, 3))
+
+    def test_unmasked_fast_path_matches_masked(self) -> None:
+        torch.manual_seed(7)
+        model = CaptureGomokuNet(preset="small").eval()
+        s = CaptureGomokuState(11, 25, 25)
+        s.step(5 * 11 + 5)
+        s.step(5 * 11 + 6)
+        sp, gf = s.encode_features()
+        sp_t = torch.from_numpy(sp[None, ...])
+        gf_t = torch.from_numpy(gf[None, ...])
+        ones = torch.ones((1, 1, 11, 11), dtype=torch.float32)
+        lp = torch.tensor([s.last_place_idx], dtype=torch.long)
+
+        with torch.inference_mode():
+            out_unmasked = model(sp_t, gf_t, board_mask=None, last_place_idx=lp)
+            out_masked = model(sp_t, gf_t, board_mask=ones, last_place_idx=lp)
+
+        for key in ("place_logits", "remove_logits", "line_logits", "value_logit", "aux_pred"):
+            diff = (out_unmasked[key] - out_masked[key]).abs().max().item()
+            self.assertLess(diff, 1e-5, f"Mismatch on {key}: {diff}")
 
     def test_d4_symmetry_and_line_perm(self) -> None:
         # Build a 6-in-a-row horizontal + 5-in-a-row vertical intersection on 11x11
@@ -344,7 +371,28 @@ class TestMCTSAndPipeline(unittest.TestCase):
         self.assertEqual(action, 3 * 5 + 4)
         self.assertGreater(root_val, 0.5)
 
+    def test_policy_target_pruning(self) -> None:
+        # Child 0 is best (visits=80, Q=+0.4, prior=0.3).
+        # Child 1 is a weak noisy move boosted by forced playouts (visits=3, Q=-0.6, prior=0.08).
+        # Child 2 is a genuine runner-up (visits=30, Q=+0.35, prior=0.25).
+        visits = np.array([80, 3, 30], dtype=np.float32)
+        q_vals = np.array([0.4, -0.6, 0.35], dtype=np.float32)
+        priors = np.array([0.3, 0.08, 0.25], dtype=np.float32)
+        pi = prune_policy_from_visits(visits, q_vals, priors, c_puct=1.5)
+        self.assertAlmostEqual(float(pi.sum()), 1.0, places=5)
+        self.assertEqual(float(pi[1]), 0.0)
+        self.assertGreater(float(pi[0]), float(pi[2]))
+        self.assertGreater(float(pi[2]), 0.0)
+
     def test_end_to_end_smoke_cpu(self) -> None:
+        model = CaptureGomokuNet("tiny").eval()
+        eval_fn = make_batched_nn_eval(model, torch.device("cpu"), use_amp=False)
+        sp_res = run_selfplay_bucket(
+            n=7, init_rb_list=[12], init_rw_list=[12], eval_fn=eval_fn,
+            num_concurrent=1, full_sims=12, fast_sims=4, parallel_leaves=1, seed=1
+        )
+        if sp_res["num_samples"] > 0:
+            self.assertEqual(sp_res["aux_targets"].shape[1], 3)
         with tempfile.TemporaryDirectory() as tmp:
             metrics_path = run_pipeline(
                 drive_dir=Path(tmp),
@@ -406,6 +454,32 @@ class TestCppParity(unittest.TestCase):
             self.assertEqual(py_s.done, cpp_s.done)
             self.assertEqual(py_s.winner, cpp_s.winner)
             self.assertEqual(py_s.board, cpp_s.board)
+
+    def test_cpp_d4_symmetry_roundtrip(self) -> None:
+        from capture_gomoku import _capture_gomoku_cpp as cpp  # type: ignore
+
+        n = 11
+        py_s = CaptureGomokuState(n, 25, 25)
+        cpp_s = cpp.CppGame(n, 25, 25)
+        for m in [5 * n + 5, 0 * n + 0, 5 * n + 6, 1 * n + 0, 5 * n + 7]:
+            py_s.step(m)
+            cpp_s.step(m)
+
+        base_sp, base_gf = py_s.encode_features()
+        logits = np.arange(n * n + NUM_LINE_ACTIONS, dtype=np.float32) * 0.1
+        for sym in range(8):
+            cpp_sp, cpp_gf, cpp_lp = cpp_s.encode_features_d4(sym)
+            py_sp_t = d4_transform_array(base_sp, sym)
+            np.testing.assert_allclose(cpp_sp, py_sp_t, atol=1e-5)
+            np.testing.assert_allclose(cpp_gf, base_gf, atol=1e-5)
+            r0, c0 = divmod(py_s.last_place_idx, n)
+            r1, c1 = d4_transform_coord(r0, c0, n, sym)
+            self.assertEqual(cpp_lp, r1 * n + c1)
+
+            # Transforming logits forward with Python D4 then unpermuting in C++ must recover original logits
+            logits_fwd = d4_transform_policy(logits, n, sym)
+            logits_back = cpp.unpermute_logits_d4(sym, n, logits_fwd)
+            np.testing.assert_allclose(logits_back, logits, atol=1e-5)
 
 
 if __name__ == "__main__":

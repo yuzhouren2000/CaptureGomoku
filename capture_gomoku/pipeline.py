@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import math
 import os
 import time
 from pathlib import Path
@@ -61,6 +62,14 @@ def _mode_defaults(mode: str) -> Dict[str, object]:
     raise ValueError(f"Unknown mode '{mode}'")
 
 
+def _compute_lr(it: int, max_iters: int, base_lr: float, warmup_iters: int = 5) -> float:
+    if it <= warmup_iters:
+        return base_lr * (0.25 + 0.75 * (it / max(1, warmup_iters)))
+    progress = (it - warmup_iters) / max(1, max_iters - warmup_iters)
+    progress = min(1.0, max(0.0, progress))
+    return base_lr * (0.15 + 0.85 * 0.5 * (1.0 + math.cos(math.pi * progress)))
+
+
 def run_pipeline(
     drive_dir: Path,
     run_name: str = "main_v1",
@@ -77,6 +86,8 @@ def run_pipeline(
     num_concurrent: Optional[int] = None,
     parallel_leaves: Optional[int] = None,
     train_steps_per_iter: Optional[int] = None,
+    compile_mode: Optional[str] = None,
+    use_async: bool = True,
     github_repo: str = "",
     sync_every: int = 2,
     max_replay_shards: int = 80,
@@ -118,7 +129,15 @@ def run_pipeline(
     model = CaptureGomokuNet(preset=preset).to(device)
     ema_model = copy.deepcopy(model).to(device)
     ema_model.eval()
-    optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
+    try:
+        optimizer = torch.optim.AdamW(
+            model.parameters(), lr=lr, weight_decay=weight_decay, fused=(device.type == "cuda")
+        )
+    except TypeError:
+        optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
+
+    if compile_mode is None:
+        compile_mode = "default" if device.type == "cuda" else "none"
 
     start_iter = 1
     global_step = 0
@@ -150,6 +169,9 @@ def run_pipeline(
 
     for it in range(start_iter, max_iters + 1):
         t_iter = time.perf_counter()
+        cur_lr = _compute_lr(it, max_iters, lr) if mode == "train" else lr
+        for pg in optimizer.param_groups:
+            pg["lr"] = cur_lr
 
         sp_stats = generate_selfplay_iteration(
             model=ema_model,
@@ -164,6 +186,8 @@ def run_pipeline(
             parallel_leaves=int(cfg["parallel_leaves"]),
             allowed_sizes=list(cfg["allowed_sizes"]),
             sizes_per_iter=int(cfg["sizes_per_iter"]),
+            compile_mode=compile_mode,
+            use_async=use_async,
             seed=seed,
         )
 
@@ -297,6 +321,8 @@ def main() -> None:
     parser.add_argument("--parallel-leaves", type=int, default=None)
     parser.add_argument("--games-per-iter", type=int, default=None)
     parser.add_argument("--max-replay-shards", type=int, default=80)
+    parser.add_argument("--compile-mode", type=str, default=None, choices=["none", "default", "reduce-overhead"])
+    parser.add_argument("--no-async", action="store_true")
     args = parser.parse_args()
 
     run_pipeline(
@@ -314,6 +340,8 @@ def main() -> None:
         parallel_leaves=args.parallel_leaves,
         games_per_iter=args.games_per_iter,
         max_replay_shards=args.max_replay_shards,
+        compile_mode=args.compile_mode,
+        use_async=(not args.no_async),
     )
 
 

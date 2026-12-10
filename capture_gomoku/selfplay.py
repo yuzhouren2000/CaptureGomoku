@@ -9,7 +9,7 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 import torch
 
-from .engine import HAS_CPP_ENGINE, make_batched_nn_eval, run_selfplay_bucket
+from .engine import HAS_CPP_ENGINE, make_async_nn_eval, run_selfplay_bucket
 
 
 # Board size sampling weights across 7..15 (odd sizes weighted 2x, even sizes 1x)
@@ -104,13 +104,20 @@ def generate_selfplay_iteration(
     parallel_leaves: int = 4,
     allowed_sizes: Optional[List[int]] = None,
     sizes_per_iter: Optional[int] = 2,
+    compile_mode: str = "default",
+    use_async: bool = True,
     seed: int = 42,
 ) -> Dict[str, object]:
     """Run bucketed self-play for one iteration and save compressed .npz shards."""
     out_dir.mkdir(parents=True, exist_ok=True)
     t0 = time.perf_counter()
 
-    eval_fn = make_batched_nn_eval(model, device, use_amp=True)
+    eval_fn, launch_fn, finish_fn = make_async_nn_eval(
+        model, device, use_amp=True, compile_mode=compile_mode
+    )
+    if not use_async:
+        launch_fn = None
+        finish_fn = None
     buckets = sample_game_configs(
         num_games=num_games,
         seed=seed + iteration * 1009,
@@ -142,6 +149,8 @@ def generate_selfplay_iteration(
             full_prob=full_prob,
             parallel_leaves=parallel_leaves,
             seed=seed + iteration * 1009 + n * 37 + idx,
+            launch_fn=launch_fn,
+            finish_fn=finish_fn,
         )
 
         m = int(res["num_samples"])

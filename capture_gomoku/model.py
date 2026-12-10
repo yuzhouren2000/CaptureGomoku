@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Dict, Optional, Set, Tuple
 
 import torch
@@ -71,42 +72,50 @@ PRESETS: Dict[str, ModelPreset] = {
 
 
 class MaskedRMSNorm2d(nn.Module):
-    """Channel-wise RMSNorm over (B, C, H, W), zeroing masked-out cells."""
+    """Channel-wise RMSNorm over (B, C, H, W), optionally zeroing masked-out cells."""
 
     def __init__(self, channels: int, eps: float = 1e-6) -> None:
         super().__init__()
         self.weight = nn.Parameter(torch.ones(1, channels, 1, 1))
         self.eps = eps
 
-    def forward(self, x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, mask: Optional[torch.Tensor] = None) -> torch.Tensor:
         rms = torch.rsqrt(x.pow(2).mean(dim=1, keepdim=True) + self.eps)
-        return (x * rms) * self.weight * mask
+        out = (x * rms) * self.weight
+        return out * mask if mask is not None else out
 
 
-def masked_global_pool(x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+def masked_global_pool(x: torch.Tensor, mask: Optional[torch.Tensor] = None) -> torch.Tensor:
     """KataGo-style masked global pooling: [mean, scaled_mean, max] -> (B, 3*C)."""
-    # x: (B, C, H, W), mask: (B, 1, H, W)
-    area = mask.sum(dim=(2, 3), keepdim=False).clamp(min=1.0)  # (B, 1)
+    if mask is None:
+        _, _, h, w = x.shape
+        mean = x.mean(dim=(2, 3))
+        scale = (math.sqrt(float(h * w)) - 14.0) / 10.0
+        scaled_mean = mean * scale
+        max_val = x.amax(dim=(2, 3))
+        return torch.cat([mean, scaled_mean, max_val], dim=1)
+
+    area = mask.sum(dim=(2, 3), keepdim=False).clamp(min=1.0)
     x_masked = x * mask
-    mean = x_masked.sum(dim=(2, 3)) / area  # (B, C)
-    scale = (torch.sqrt(area) - 14.0) / 10.0  # (B, 1)
+    mean = x_masked.sum(dim=(2, 3)) / area
+    scale = (torch.sqrt(area) - 14.0) / 10.0
     scaled_mean = mean * scale
     x_for_max = x_masked.masked_fill(mask < 0.5, -1e4)
-    max_val = x_for_max.amax(dim=(2, 3))  # (B, C)
+    max_val = x_for_max.amax(dim=(2, 3))
     return torch.cat([mean, scaled_mean, max_val], dim=1)
 
 
 class GlobalPoolBias(nn.Module):
-    """Broadcasts masked global pooled features back to spatial trunk."""
+    """Broadcasts global pooled features back to spatial trunk."""
 
     def __init__(self, trunk_channels: int, target_channels: int) -> None:
         super().__init__()
         self.fc = nn.Linear(trunk_channels * 3, target_channels, bias=False)
 
-    def forward(self, x_trunk: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    def forward(self, x_trunk: torch.Tensor, mask: Optional[torch.Tensor] = None) -> torch.Tensor:
         pooled = masked_global_pool(x_trunk, mask)
         bias = self.fc(pooled).unsqueeze(-1).unsqueeze(-1)
-        return bias * mask
+        return bias * mask if mask is not None else bias
 
 
 class NBTConvBlock(nn.Module):
@@ -121,14 +130,22 @@ class NBTConvBlock(nn.Module):
         self.out_proj = nn.Conv2d(bottleneck, channels, kernel_size=1, bias=False)
         self.gpool = GlobalPoolBias(bottleneck, bottleneck) if use_global_pool else None
 
-    def forward(self, x: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, mask: Optional[torch.Tensor] = None) -> torch.Tensor:
         h = self.norm(x, mask)
-        h = F.silu(self.in_proj(h)) * mask
-        h = F.silu(self.conv1(h)) * mask
+        h = F.silu(self.in_proj(h))
+        if mask is not None:
+            h = h * mask
+        h = F.silu(self.conv1(h))
+        if mask is not None:
+            h = h * mask
         if self.gpool is not None:
             h = h + self.gpool(h, mask)
-        h = F.silu(self.conv2(h)) * mask
-        h = self.out_proj(h) * mask
+        h = F.silu(self.conv2(h))
+        if mask is not None:
+            h = h * mask
+        h = self.out_proj(h)
+        if mask is not None:
+            h = h * mask
         return x + h
 
 
@@ -199,10 +216,10 @@ class RoPE2DAttentionBlock(nn.Module):
     def forward(
         self,
         x: torch.Tensor,
-        mask: torch.Tensor,
+        mask: Optional[torch.Tensor],
         rope_cos: torch.Tensor,
         rope_sin: torch.Tensor,
-        attn_mask: torch.Tensor,
+        attn_mask: Optional[torch.Tensor],
     ) -> torch.Tensor:
         b, c, h, w = x.shape
         hw = h * w
@@ -221,14 +238,14 @@ class RoPE2DAttentionBlock(nn.Module):
         attn_out = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask, dropout_p=0.0)
         attn_out = attn_out.transpose(1, 2).reshape(b, hw, c)
         attn_out = self.proj(attn_out).reshape(b, h, w, c).permute(0, 3, 1, 2)
-        x = x + attn_out * mask
+        x = x + (attn_out * mask if mask is not None else attn_out)
 
         # SwiGLU FFN
         fn = self.norm2(x, mask).permute(0, 2, 3, 1).reshape(b, hw, c)
         gate, up = self.w_gate_up(fn).chunk(2, dim=-1)
         f_out = self.w_down(F.silu(gate) * up)
         f_out = f_out.reshape(b, h, w, c).permute(0, 3, 1, 2)
-        return x + f_out * mask
+        return x + (f_out * mask if mask is not None else f_out)
 
 
 class CaptureGomokuNet(nn.Module):
@@ -298,7 +315,7 @@ class CaptureGomokuNet(nn.Module):
         self.aux_head = nn.Sequential(
             nn.Linear(c * 4, c),
             nn.SiLU(),
-            nn.Linear(c, 2),
+            nn.Linear(c, 3),
         )
 
         self._rope_cache: Dict[Tuple[int, int, str, torch.dtype], Tuple[torch.Tensor, torch.Tensor]] = {}
@@ -333,18 +350,19 @@ class CaptureGomokuNet(nn.Module):
             last_place_idx: (B,) long flat indices in [0, H*W), optional (-1 treated as 0)
         """
         b, _, h, w = spatial.shape
-        if board_mask is None:
-            board_mask = torch.ones((b, 1, h, w), device=spatial.device, dtype=spatial.dtype)
-        else:
+        if board_mask is not None:
             board_mask = board_mask.to(dtype=spatial.dtype)
-
-        x = self.spatial_stem(spatial * board_mask)
-        g_bias = self.global_stem(global_feats).unsqueeze(-1).unsqueeze(-1)
-        x = F.silu(x + g_bias) * board_mask
+            x = self.spatial_stem(spatial * board_mask)
+            g_bias = self.global_stem(global_feats).unsqueeze(-1).unsqueeze(-1)
+            x = F.silu(x + g_bias) * board_mask
+            attn_mask: Optional[torch.Tensor] = (board_mask.reshape(b, 1, 1, h * w) > 0.5)
+        else:
+            x = self.spatial_stem(spatial)
+            g_bias = self.global_stem(global_feats).unsqueeze(-1).unsqueeze(-1)
+            x = F.silu(x + g_bias)
+            attn_mask = None
 
         rope_cos, rope_sin = self._get_rope(h, w, x.device, x.dtype)
-        # Key-only boolean mask: (B, 1, 1, HW) — valid keys are True
-        attn_mask = (board_mask.reshape(b, 1, 1, h * w) > 0.5)
 
         for block, is_attn in zip(self.blocks, self.block_is_attn):
             if is_attn:

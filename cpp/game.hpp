@@ -28,6 +28,65 @@ constexpr std::array<std::array<int, 2>, 4> AXES = {{
     {{1, -1}},
 }};
 
+constexpr std::array<int, 8> D4_INV = {0, 3, 2, 1, 4, 5, 6, 7};
+
+inline std::array<std::array<int, NUM_LINE_ACTIONS>, 8> build_line_d4_perm() {
+    std::array<std::array<int, NUM_LINE_ACTIONS>, 8> perms{};
+    for (int t = 0; t < 8; ++t) {
+        bool flip = (t >= 4);
+        int rot = t % 4;
+        for (int idx = 0; idx < NUM_LINE_ACTIONS; ++idx) {
+            int axis = idx / 5;
+            int offset = idx % 5;
+            int dr = AXES[axis][0];
+            int dc = AXES[axis][1];
+            if (flip) dc = -dc;
+            for (int r = 0; r < rot; ++r) {
+                int ndr = -dc;
+                int ndc = dr;
+                dr = ndr;
+                dc = ndc;
+            }
+            int new_axis = -1;
+            int new_offset = offset;
+            for (int a = 0; a < 4; ++a) {
+                if (dr == AXES[a][0] && dc == AXES[a][1]) {
+                    new_axis = a;
+                    new_offset = offset;
+                    break;
+                }
+                if (dr == -AXES[a][0] && dc == -AXES[a][1]) {
+                    new_axis = a;
+                    new_offset = 4 - offset;
+                    break;
+                }
+            }
+            perms[t][idx] = new_axis * 5 + new_offset;
+        }
+    }
+    return perms;
+}
+
+inline const std::array<std::array<int, NUM_LINE_ACTIONS>, 8>& get_line_d4_perm() {
+    static const auto perms = build_line_d4_perm();
+    return perms;
+}
+
+inline int d4_transform_idx(int idx, int n, int t) {
+    if (t == 0 || idx < 0) return idx;
+    int r = idx / n;
+    int c = idx % n;
+    if (t >= 4) c = n - 1 - c;
+    int rot = t % 4;
+    for (int i = 0; i < rot; ++i) {
+        int nr = n - 1 - c;
+        int nc = r;
+        r = nr;
+        c = nc;
+    }
+    return r * n + c;
+}
+
 struct GameState {
     int n = 15;
     int init_reserve_black = 30;
@@ -282,6 +341,7 @@ struct GameState {
         throw std::runtime_error("Unknown phase");
     }
 
+    // O(N^2) fast linear-sweep feature encoder, bit-for-bit identical to game_py.py
     void encode_features(float* spatial_out, float* global_out) const {
         int nn = n * n;
         int me = to_play;
@@ -289,51 +349,90 @@ struct GameState {
 
         std::fill(spatial_out, spatial_out + NUM_SPATIAL_CHANNELS * nn, 0.0f);
 
-        for (int r = 0; r < n; ++r) {
-            int row_off = r * n;
-            for (int c = 0; c < n; ++c) {
-                int idx = row_off + c;
-                int v = board[idx];
-                if (v == me) spatial_out[0 * nn + idx] = 1.0f;
-                else if (v == opp) spatial_out[1 * nn + idx] = 1.0f;
-                else spatial_out[2 * nn + idx] = 1.0f;
+        uint8_t my_max_add[361] = {};
+        uint8_t opp_max_add[361] = {};
+        uint8_t my_forks[361] = {};
+        uint8_t opp_forks[361] = {};
+        uint8_t stone_max_run[361] = {};
 
-                spatial_out[13 * nn + idx] = 1.0f;
+        uint8_t neg_b[361];
+        uint8_t neg_w[361];
+        uint8_t pos_b[361];
+        uint8_t pos_w[361];
 
-                if (v == EMPTY) {
-                    int my_max_add = 0;
-                    int opp_max_add = 0;
-                    int my_forks = 0;
-                    int opp_forks = 0;
-                    for (int axis = 0; axis < 4; ++axis) {
-                        int dr = AXES[axis][0];
-                        int dc = AXES[axis][1];
-                        int m_add = count_dir(r, c, -dr, -dc, me) + count_dir(r, c, dr, dc, me);
-                        if (m_add > my_max_add) my_max_add = m_add;
-                        if (m_add >= 3) ++my_forks;
+        for (int axis = 0; axis < 4; ++axis) {
+            int dr = AXES[axis][0];
+            int dc = AXES[axis][1];
 
-                        int o_add = count_dir(r, c, -dr, -dc, opp) + count_dir(r, c, dr, dc, opp);
-                        if (o_add > opp_max_add) opp_max_add = o_add;
-                        if (o_add >= 3) ++opp_forks;
+            for (int r = 0; r < n; ++r) {
+                int pr = r - dr;
+                for (int c = 0; c < n; ++c) {
+                    int pc = c - dc;
+                    int idx = r * n + c;
+                    if (pr >= 0 && pr < n && pc >= 0 && pc < n) {
+                        int p_idx = pr * n + pc;
+                        int pv = board[p_idx];
+                        neg_b[idx] = (pv == BLACK) ? static_cast<uint8_t>(neg_b[p_idx] + 1) : 0;
+                        neg_w[idx] = (pv == WHITE) ? static_cast<uint8_t>(neg_w[p_idx] + 1) : 0;
+                    } else {
+                        neg_b[idx] = 0;
+                        neg_w[idx] = 0;
                     }
-                    if (my_max_add >= 4) spatial_out[5 * nn + idx] = 1.0f;
-                    if (opp_max_add >= 4) spatial_out[6 * nn + idx] = 1.0f;
-                    spatial_out[9 * nn + idx] = std::min(4, my_max_add) / 4.0f;
-                    spatial_out[10 * nn + idx] = std::min(4, opp_max_add) / 4.0f;
-                    spatial_out[11 * nn + idx] = my_forks / 4.0f;
-                    spatial_out[12 * nn + idx] = opp_forks / 4.0f;
-                } else {
-                    int max_run = 1;
-                    for (int axis = 0; axis < 4; ++axis) {
-                        int dr = AXES[axis][0];
-                        int dc = AXES[axis][1];
-                        int run = 1 + count_dir(r, c, -dr, -dc, v) + count_dir(r, c, dr, dc, v);
-                        if (run > max_run) max_run = run;
-                    }
-                    float norm_run = std::min(5, max_run) / 5.0f;
-                    if (v == me) spatial_out[7 * nn + idx] = norm_run;
-                    else spatial_out[8 * nn + idx] = norm_run;
                 }
+            }
+
+            for (int r = n - 1; r >= 0; --r) {
+                int nr = r + dr;
+                for (int c = n - 1; c >= 0; --c) {
+                    int nc = c + dc;
+                    int idx = r * n + c;
+                    if (nr >= 0 && nr < n && nc >= 0 && nc < n) {
+                        int n_idx = nr * n + nc;
+                        int nv = board[n_idx];
+                        pos_b[idx] = (nv == BLACK) ? static_cast<uint8_t>(pos_b[n_idx] + 1) : 0;
+                        pos_w[idx] = (nv == WHITE) ? static_cast<uint8_t>(pos_w[n_idx] + 1) : 0;
+                    } else {
+                        pos_b[idx] = 0;
+                        pos_w[idx] = 0;
+                    }
+
+                    int v = board[idx];
+                    if (v == EMPTY) {
+                        int b_add = neg_b[idx] + pos_b[idx];
+                        int w_add = neg_w[idx] + pos_w[idx];
+                        int m_add = (me == BLACK) ? b_add : w_add;
+                        int o_add = (me == BLACK) ? w_add : b_add;
+                        if (m_add > my_max_add[idx]) my_max_add[idx] = static_cast<uint8_t>(m_add);
+                        if (o_add > opp_max_add[idx]) opp_max_add[idx] = static_cast<uint8_t>(o_add);
+                        if (m_add >= 3) ++my_forks[idx];
+                        if (o_add >= 3) ++opp_forks[idx];
+                    } else {
+                        int run = 1 + ((v == BLACK) ? (neg_b[idx] + pos_b[idx]) : (neg_w[idx] + pos_w[idx]));
+                        if (run > stone_max_run[idx]) stone_max_run[idx] = static_cast<uint8_t>(run);
+                    }
+                }
+            }
+        }
+
+        for (int idx = 0; idx < nn; ++idx) {
+            int v = board[idx];
+            spatial_out[13 * nn + idx] = 1.0f;
+            if (v == me) {
+                spatial_out[0 * nn + idx] = 1.0f;
+                spatial_out[7 * nn + idx] = std::min<int>(5, stone_max_run[idx]) / 5.0f;
+            } else if (v == opp) {
+                spatial_out[1 * nn + idx] = 1.0f;
+                spatial_out[8 * nn + idx] = std::min<int>(5, stone_max_run[idx]) / 5.0f;
+            } else {
+                spatial_out[2 * nn + idx] = 1.0f;
+                int m_add = my_max_add[idx];
+                int o_add = opp_max_add[idx];
+                if (m_add >= 4) spatial_out[5 * nn + idx] = 1.0f;
+                if (o_add >= 4) spatial_out[6 * nn + idx] = 1.0f;
+                spatial_out[9 * nn + idx] = std::min(4, m_add) / 4.0f;
+                spatial_out[10 * nn + idx] = std::min(4, o_add) / 4.0f;
+                spatial_out[11 * nn + idx] = my_forks[idx] / 4.0f;
+                spatial_out[12 * nn + idx] = opp_forks[idx] / 4.0f;
             }
         }
 
@@ -399,6 +498,39 @@ struct GameState {
         global_out[22] = std::max(-2.0f, std::min(2.0f, (my_res - opp_res) / 5.0f));
         global_out[23] = std::max(-2.0f, std::min(2.0f, (my_tot - opp_tot) / 5.0f));
     }
+
+    int encode_features_d4(int sym, float* spatial_out, float* global_out) const {
+        if (sym == 0) {
+            encode_features(spatial_out, global_out);
+            return last_place_idx;
+        }
+        int nn = n * n;
+        float tmp_sp[NUM_SPATIAL_CHANNELS * 361];
+        encode_features(tmp_sp, global_out);
+        for (int i = 0; i < nn; ++i) {
+            int dst = d4_transform_idx(i, n, sym);
+            for (int c = 0; c < NUM_SPATIAL_CHANNELS; ++c) {
+                spatial_out[c * nn + dst] = tmp_sp[c * nn + i];
+            }
+        }
+        return d4_transform_idx(last_place_idx, n, sym);
+    }
 };
+
+inline void unpermute_logits_d4(int sym, int n, const float* logits_in, float* logits_out) {
+    int nn = n * n;
+    if (sym == 0) {
+        std::copy(logits_in, logits_in + nn + NUM_LINE_ACTIONS, logits_out);
+        return;
+    }
+    for (int i = 0; i < nn; ++i) {
+        int dst = d4_transform_idx(i, n, sym);
+        logits_out[i] = logits_in[dst];
+    }
+    const auto& perm = get_line_d4_perm()[sym];
+    for (int k = 0; k < NUM_LINE_ACTIONS; ++k) {
+        logits_out[nn + k] = logits_in[nn + perm[k]];
+    }
+}
 
 }  // namespace cg

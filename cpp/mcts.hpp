@@ -22,7 +22,7 @@ struct MCTSConfig {
     float dirichlet_eps = 0.25f;
     int temp_moves = 20;
     float late_temp = 0.15f;
-    int parallel_leaves = 2;
+    int parallel_leaves = 4;
     int max_plies = 600;
 };
 
@@ -44,13 +44,15 @@ struct MCTSNode {
 class SearchTree {
 public:
     std::vector<MCTSNode> nodes;
-    std::vector<GameState> states;  // stored lazily per expanded/visited node
-    std::vector<int> state_idx;     // index into states for each node (-1 if uncreated)
+    std::vector<GameState> states;
+    std::vector<int> state_idx;
+    bool root_noise_applied = false;
 
     void reset(const GameState& root_state) {
         nodes.clear();
         states.clear();
         state_idx.clear();
+        root_noise_applied = false;
 
         MCTSNode root;
         root.to_play = root_state.to_play;
@@ -65,11 +67,88 @@ public:
         state_idx.push_back(0);
     }
 
+    bool advance_root(int action, const GameState& new_root_state) {
+        if (nodes.empty() || !nodes[0].expanded || nodes[0].num_children == 0) {
+            reset(new_root_state);
+            return false;
+        }
+        int target_cid = -1;
+        const MCTSNode& old_root = nodes[0];
+        for (int i = 0; i < old_root.num_children; ++i) {
+            int cid = old_root.child_start + i;
+            if (nodes[cid].action_from_parent == action) {
+                target_cid = cid;
+                break;
+            }
+        }
+        if (target_cid < 0 || !nodes[target_cid].expanded || nodes[target_cid].visits <= 0) {
+            reset(new_root_state);
+            return false;
+        }
+
+        // Compact subtree rooted at target_cid using BFS so children stay contiguous
+        std::vector<MCTSNode> new_nodes;
+        std::vector<GameState> new_states;
+        std::vector<int> new_state_idx;
+        std::vector<int> old_queue;
+        old_queue.reserve(nodes.size() / 4 + 16);
+
+        auto copy_node = [&](int old_id, int new_parent) -> int {
+            int new_id = static_cast<int>(new_nodes.size());
+            MCTSNode copy = nodes[old_id];
+            copy.parent = new_parent;
+            copy.virtual_loss = 0;
+            copy.child_start = -1;
+            if (new_parent == -1) {
+                copy.action_from_parent = -1;
+                copy.prior = 1.0f;
+            }
+            new_nodes.push_back(copy);
+            if (state_idx[old_id] >= 0) {
+                int nsi = static_cast<int>(new_states.size());
+                new_states.push_back(states[state_idx[old_id]]);
+                new_state_idx.push_back(nsi);
+            } else if (new_parent == -1) {
+                new_states.push_back(new_root_state);
+                new_state_idx.push_back(0);
+                new_nodes[0].to_play = new_root_state.to_play;
+                new_nodes[0].is_terminal = new_root_state.done;
+            } else {
+                new_state_idx.push_back(-1);
+            }
+            old_queue.push_back(old_id);
+            return new_id;
+        };
+
+        copy_node(target_cid, -1);
+        size_t head = 0;
+        while (head < old_queue.size()) {
+            int cur_new_id = static_cast<int>(head);
+            int cur_old_id = old_queue[head];
+            ++head;
+
+            int nc = nodes[cur_old_id].num_children;
+            int cs = nodes[cur_old_id].child_start;
+            if (nodes[cur_old_id].expanded && nc > 0 && cs >= 0) {
+                int new_cs = static_cast<int>(new_nodes.size());
+                new_nodes[cur_new_id].child_start = new_cs;
+                for (int i = 0; i < nc; ++i) {
+                    copy_node(cs + i, cur_new_id);
+                }
+            }
+        }
+
+        nodes = std::move(new_nodes);
+        states = std::move(new_states);
+        state_idx = std::move(new_state_idx);
+        root_noise_applied = false;
+        return true;
+    }
+
     const GameState& get_or_build_state(int node_id) {
         if (state_idx[node_id] >= 0) {
             return states[state_idx[node_id]];
         }
-        // Reconstruct path up to nearest materialized ancestor
         std::vector<int> path;
         int cur = node_id;
         while (state_idx[cur] < 0) {
@@ -94,7 +173,31 @@ public:
         return states[state_idx[node_id]];
     }
 
-    int select_child(int node_id, float c_puct, float fpu_reduction) const {
+    void apply_root_dirichlet(float dirichlet_alpha_scale, float dirichlet_eps, std::mt19937_64& rng) {
+        if (root_noise_applied || nodes.empty() || !nodes[0].expanded) return;
+        int k = nodes[0].num_children;
+        if (k <= 1 || dirichlet_eps <= 0.0f) {
+            root_noise_applied = true;
+            return;
+        }
+        float alpha = std::min(0.3f, dirichlet_alpha_scale / static_cast<float>(k));
+        std::gamma_distribution<float> gamma(alpha, 1.0f);
+        std::vector<float> noise(k, 0.0f);
+        float nsum = 0.0f;
+        for (int i = 0; i < k; ++i) {
+            noise[i] = std::max(1e-6f, gamma(rng));
+            nsum += noise[i];
+        }
+        if (nsum > 0.0f) {
+            int cs = nodes[0].child_start;
+            for (int i = 0; i < k; ++i) {
+                nodes[cs + i].prior = (1.0f - dirichlet_eps) * nodes[cs + i].prior + dirichlet_eps * (noise[i] / nsum);
+            }
+        }
+        root_noise_applied = true;
+    }
+
+    int select_child(int node_id, float c_puct, float fpu_reduction, bool use_forced_playouts) const {
         const MCTSNode& p = nodes[node_id];
         int parent_n = p.visits + p.virtual_loss;
         float sqrt_parent = std::sqrt(static_cast<float>(std::max(1, parent_n)));
@@ -108,6 +211,27 @@ public:
             }
         }
         float fpu_val = parent_q - fpu_reduction * std::sqrt(std::max(0.0f, visited_policy_mass));
+
+        if (use_forced_playouts && node_id == 0 && p.visits > 4) {
+            int best_forced_id = -1;
+            float best_forced_deficit = 0.0f;
+            for (int i = 0; i < p.num_children; ++i) {
+                int cid = p.child_start + i;
+                const MCTSNode& ch = nodes[cid];
+                int n_eff = ch.visits + ch.virtual_loss;
+                if (n_eff > 0) {
+                    float n_forced = std::sqrt(2.0f * ch.prior * static_cast<float>(p.visits));
+                    float deficit = n_forced - static_cast<float>(n_eff);
+                    if (deficit > best_forced_deficit) {
+                        best_forced_deficit = deficit;
+                        best_forced_id = cid;
+                    }
+                }
+            }
+            if (best_forced_id >= 0) {
+                return best_forced_id;
+            }
+        }
 
         int best_id = p.child_start;
         float best_score = -std::numeric_limits<float>::infinity();
@@ -129,7 +253,6 @@ public:
     }
 
     void backpropagate(const std::vector<int>& path, float leaf_val, bool remove_vloss) {
-        // leaf_val is from path.back()'s to_play perspective.
         float v_node = leaf_val;
         for (int i = static_cast<int>(path.size()) - 1; i >= 1; --i) {
             int nid = path[i];
@@ -149,12 +272,12 @@ public:
         nodes[path[0]].value_sum += static_cast<double>(v_node);
     }
 
-    // Select a leaf path; returns true if leaf needs NN evaluation, false if terminal was backed up immediately
     bool select_leaf(
         std::vector<int>& path_out,
         float c_puct,
         float fpu_reduction,
-        bool add_vloss
+        bool add_vloss,
+        bool use_forced_playouts = false
     ) {
         path_out.clear();
         int cur = 0;
@@ -162,7 +285,7 @@ public:
         if (add_vloss) ++nodes[cur].virtual_loss;
 
         while (nodes[cur].expanded && !nodes[cur].is_terminal && nodes[cur].num_children > 0) {
-            cur = select_child(cur, c_puct, fpu_reduction);
+            cur = select_child(cur, c_puct, fpu_reduction, use_forced_playouts);
             path_out.push_back(cur);
             if (add_vloss) ++nodes[cur].virtual_loss;
         }
@@ -218,22 +341,6 @@ public:
             std::fill(priors.begin(), priors.end(), uni);
         }
 
-        if (add_dirichlet && k > 1 && dirichlet_eps > 0.0f) {
-            float alpha = std::min(0.3f, dirichlet_alpha_scale / static_cast<float>(k));
-            std::gamma_distribution<float> gamma(alpha, 1.0f);
-            std::vector<float> noise(k, 0.0f);
-            float nsum = 0.0f;
-            for (int i = 0; i < k; ++i) {
-                noise[i] = std::max(1e-6f, gamma(rng));
-                nsum += noise[i];
-            }
-            if (nsum > 0.0f) {
-                for (int i = 0; i < k; ++i) {
-                    priors[i] = (1.0f - dirichlet_eps) * priors[i] + dirichlet_eps * (noise[i] / nsum);
-                }
-            }
-        }
-
         int start = static_cast<int>(nodes.size());
         nodes[node_id].child_start = start;
         nodes[node_id].num_children = k;
@@ -244,34 +351,85 @@ public:
             MCTSNode child;
             child.parent = node_id;
             child.action_from_parent = legal[i];
-            // Tentative to_play; updated accurately when child state is materialized
             child.to_play = parent_to_play;
             child.prior = priors[i];
             nodes.push_back(child);
             state_idx.push_back(-1);
         }
+
+        if (node_id == 0 && add_dirichlet) {
+            apply_root_dirichlet(dirichlet_alpha_scale, dirichlet_eps, rng);
+        }
     }
 
-    void extract_root_policy(int action_size, std::vector<float>& pi_out) const {
+    void extract_root_policy_pruned(int action_size, float c_puct, bool prune, std::vector<float>& pi_out) const {
         pi_out.assign(action_size, 0.0f);
         const MCTSNode& root = nodes[0];
         if (root.num_children == 0) return;
-        float total = 0.0f;
+
+        int best_idx = 0;
+        int best_v = -1;
         for (int i = 0; i < root.num_children; ++i) {
             const MCTSNode& ch = nodes[root.child_start + i];
-            total += static_cast<float>(ch.visits);
+            if (ch.visits > best_v) {
+                best_v = ch.visits;
+                best_idx = i;
+            }
         }
-        if (total <= 0.0f) {
+        if (best_v <= 0) {
             for (int i = 0; i < root.num_children; ++i) {
                 const MCTSNode& ch = nodes[root.child_start + i];
                 pi_out[ch.action_from_parent] = ch.prior;
             }
             return;
         }
+
+        std::vector<float> weights(root.num_children, 0.0f);
+        if (!prune || root.visits <= 4) {
+            for (int i = 0; i < root.num_children; ++i) {
+                weights[i] = static_cast<float>(nodes[root.child_start + i].visits);
+            }
+        } else {
+            const MCTSNode& cb = nodes[root.child_start + best_idx];
+            float sqrt_n = std::sqrt(static_cast<float>(root.visits));
+            float q_best = static_cast<float>(cb.value_sum / cb.visits);
+            float target_puct = q_best + c_puct * cb.prior * sqrt_n / (1.0f + static_cast<float>(cb.visits));
+
+            for (int i = 0; i < root.num_children; ++i) {
+                const MCTSNode& ch = nodes[root.child_start + i];
+                if (i == best_idx) {
+                    weights[i] = static_cast<float>(ch.visits);
+                    continue;
+                }
+                if (ch.visits <= 0) {
+                    weights[i] = 0.0f;
+                    continue;
+                }
+                float q_c = static_cast<float>(ch.value_sum / ch.visits);
+                int n_forced_max = static_cast<int>(std::floor(std::sqrt(2.0f * ch.prior * static_cast<float>(root.visits))));
+                int n_target = ch.visits;
+                if (q_c < target_puct) {
+                    float denom = c_puct * ch.prior * sqrt_n / std::max(1e-5f, target_puct - q_c);
+                    n_target = static_cast<int>(std::ceil(denom - 1.0f));
+                }
+                int min_keep = std::max(0, ch.visits - n_forced_max);
+                int pruned = std::min(ch.visits, std::max(min_keep, n_target));
+                if (pruned <= 1 && q_c < q_best && cb.visits > 1) {
+                    pruned = 0;
+                }
+                weights[i] = static_cast<float>(pruned);
+            }
+        }
+
+        float total = std::accumulate(weights.begin(), weights.end(), 0.0f);
+        if (total <= 0.0f) {
+            pi_out[nodes[root.child_start + best_idx].action_from_parent] = 1.0f;
+            return;
+        }
         float inv = 1.0f / total;
         for (int i = 0; i < root.num_children; ++i) {
             const MCTSNode& ch = nodes[root.child_start + i];
-            pi_out[ch.action_from_parent] = static_cast<float>(ch.visits) * inv;
+            pi_out[ch.action_from_parent] = weights[i] * inv;
         }
     }
 
@@ -318,6 +476,7 @@ struct RecordedSample {
     int ply = 0;
     int last_place_idx = -1;
     int phase = PHASE_PLACE;
+    float root_q = 0.0f;
     uint8_t train_policy = 0;
 };
 
@@ -332,10 +491,10 @@ struct SelfPlayDataset {
     double total_plies = 0.0;
 
     std::vector<float> spatial;       // (M, 14, n, n)
-    std::vector<float> global_feats;  // (M, 22)
+    std::vector<float> global_feats;  // (M, 24)
     std::vector<float> policies;      // (M, n*n + 20)
     std::vector<float> values;        // (M,)
-    std::vector<float> aux_targets;   // (M, 2)
+    std::vector<float> aux_targets;   // (M, 3): [stone_diff/20, log1p(rem)/5, short_term_q]
     std::vector<int32_t> last_place_idx;
     std::vector<int32_t> phases;
     std::vector<uint8_t> train_policy;
