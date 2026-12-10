@@ -137,7 +137,7 @@ def run_pipeline(
         optimizer = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
 
     if compile_mode is None:
-        compile_mode = "default" if device.type == "cuda" else "none"
+        compile_mode = "none"
 
     start_iter = 1
     global_step = 0

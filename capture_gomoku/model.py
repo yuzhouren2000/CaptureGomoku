@@ -318,21 +318,34 @@ class CaptureGomokuNet(nn.Module):
             nn.Linear(c, 3),
         )
 
-        self._rope_cache: Dict[Tuple[int, int, str, torch.dtype], Tuple[torch.Tensor, torch.Tensor]] = {}
+        cos19, sin19 = _build_2d_rope_cos_sin(
+            19, 19, c // cfg.num_heads, torch.device("cpu"), torch.float32
+        )
+        head_dim = c // cfg.num_heads
+        self.register_buffer(
+            "rope_cos_full",
+            cos19.reshape(1, 1, 19, 19, head_dim),
+            persistent=False,
+        )
+        self.register_buffer(
+            "rope_sin_full",
+            sin19.reshape(1, 1, 19, 19, head_dim),
+            persistent=False,
+        )
 
     def _get_rope(
         self, h: int, w: int, device: torch.device, dtype: torch.dtype
     ) -> Tuple[torch.Tensor, torch.Tensor]:
-        key = (h, w, str(device), dtype)
-        cached = self._rope_cache.get(key)
-        if cached is not None:
-            return cached
+        if h <= 19 and w <= 19:
+            head_dim = self.cfg.channels // self.cfg.num_heads
+            cos = self.rope_cos_full[:, :, :h, :w, :].reshape(1, 1, h * w, head_dim)
+            sin = self.rope_sin_full[:, :, :h, :w, :].reshape(1, 1, h * w, head_dim)
+            if cos.dtype != dtype:
+                cos = cos.to(dtype=dtype)
+                sin = sin.to(dtype=dtype)
+            return cos, sin
         head_dim = self.cfg.channels // self.cfg.num_heads
-        cos, sin = _build_2d_rope_cos_sin(h, w, head_dim, device, dtype)
-        if len(self._rope_cache) > 32:
-            self._rope_cache.clear()
-        self._rope_cache[key] = (cos, sin)
-        return cos, sin
+        return _build_2d_rope_cos_sin(h, w, head_dim, device, dtype)
 
     def forward(
         self,

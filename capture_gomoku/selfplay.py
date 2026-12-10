@@ -104,7 +104,7 @@ def generate_selfplay_iteration(
     parallel_leaves: int = 4,
     allowed_sizes: Optional[List[int]] = None,
     sizes_per_iter: Optional[int] = 2,
-    compile_mode: str = "default",
+    compile_mode: str = "none",
     use_async: bool = True,
     seed: int = 42,
 ) -> Dict[str, object]:
