@@ -123,7 +123,8 @@
     document.getElementById("updated-at").textContent = summary?.updated_at || "尚未同步";
 
     document.getElementById("kpi-iter").textContent = summary?.iteration != null ? `Iter ${summary.iteration}` : "--";
-    document.getElementById("kpi-games").textContent = `累计 ${summary?.total_games ?? 0} 局`;
+    const cuTxt = summary?.cu_used != null ? ` · 预算 ${Number(summary.cu_used).toFixed(1)}/${Number(summary.max_cu || 48).toFixed(0)} CU` : "";
+    document.getElementById("kpi-games").textContent = `累计 ${summary?.total_games ?? 0} 局${cuTxt}`;
     document.getElementById("kpi-elo").textContent = summary?.elo_estimate != null ? `${summary.elo_estimate >= 0 ? "+" : ""}${Number(summary.elo_estimate).toFixed(0)}` : "--";
     document.getElementById("kpi-heur").textContent = summary?.vs_heur_score != null ? `对启发式胜率: ${(summary.vs_heur_score * 100).toFixed(1)}%` : "对启发式胜率: 待评估";
     document.getElementById("kpi-evals").textContent = summary?.sp_evals_per_sec != null ? `${Number(summary.sp_evals_per_sec).toFixed(0)} evals/s` : "--";

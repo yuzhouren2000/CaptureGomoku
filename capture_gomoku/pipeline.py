@@ -88,8 +88,8 @@ def _stage_defaults(stage: str) -> Dict[str, object]:
             "games_per_iter": 192,
             "sizes_per_iter": 2,
             "size_weights": STAGE23_WEIGHTS,
-            "full_sims": 280,
-            "fast_sims": 48,
+            "full_sims": 240,
+            "fast_sims": 40,
             "full_prob": 0.25,
             "num_concurrent": 96,
             "parallel_leaves": 4,
@@ -112,8 +112,8 @@ def _stage_defaults(stage: str) -> Dict[str, object]:
             "games_per_iter": 192,
             "sizes_per_iter": 2,
             "size_weights": STAGE23_WEIGHTS,
-            "full_sims": 400,
-            "fast_sims": 64,
+            "full_sims": 360,
+            "fast_sims": 56,
             "full_prob": 0.25,
             "num_concurrent": 96,
             "parallel_leaves": 4,
@@ -136,8 +136,37 @@ def _stage_defaults(stage: str) -> Dict[str, object]:
     raise ValueError(f"Unknown mode/stage '{stage}'")
 
 
-def resolve_active_stage(mode: str, iteration: int) -> str:
+def estimate_cu_per_hour(device: torch.device) -> float:
+    """Estimate Colab Compute Units per hour from GPU device name."""
+    if device.type != "cuda":
+        return 0.1
+    name = torch.cuda.get_device_name(device).upper()
+    if "H100" in name:
+        return 25.0
+    if "A100" in name:
+        return 12.5
+    if "L4" in name:
+        return 5.0
+    if "G4" in name:
+        return 4.5
+    if "T4" in name:
+        return 1.35
+    return 4.0
+
+
+def resolve_active_stage(
+    mode: str,
+    iteration: int,
+    cu_used: float = 0.0,
+    max_cu: float = 48.0,
+) -> str:
     if mode == "auto":
+        if max_cu > 0:
+            if cu_used < max_cu * 0.25:
+                return "stage1"
+            if cu_used < max_cu * 0.73:
+                return "stage2"
+            return "stage3"
         if iteration <= 100:
             return "stage1"
         if iteration <= 350:
@@ -194,6 +223,9 @@ def run_pipeline(
     dashboard_repo: str = "",
     sync_every: int = 2,
     max_replay_shards: int = 80,
+    max_cu: float = 48.0,
+    cu_per_hour: Optional[float] = None,
+    init_cu_used: float = 0.0,
 ) -> Path:
     if device_str is None:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -212,6 +244,7 @@ def run_pipeline(
     latest_path = ckpt_dir / "latest.pt"
     best_path = ckpt_dir / "best.pt"
     anchors_path = run_dir / "anchors.json"
+    budget_path = run_dir / "budget.json"
     komi_stats_path = dash_dir / "komi_stats.json"
     games_json_path = dash_dir / "games.json"
 
@@ -291,17 +324,43 @@ def run_pipeline(
                 except Exception:
                     pass
 
+    effective_cu_rate = float(cu_per_hour) if cu_per_hour is not None else estimate_cu_per_hour(device)
+    gpu_label = torch.cuda.get_device_name(device) if device.type == "cuda" else "CPU"
+    budget = _load_json_or(
+        budget_path,
+        {
+            "cu_used": float(init_cu_used),
+            "max_cu": float(max_cu),
+            "gpu_name": gpu_label,
+            "cu_per_hour": effective_cu_rate,
+        },
+    )
+    budget["max_cu"] = float(max_cu)
+    budget["gpu_name"] = gpu_label
+    budget["cu_per_hour"] = effective_cu_rate
+    budget_path.write_text(json.dumps(budget, indent=2), encoding="utf-8")
+
     n_params = sum(p.numel() for p in model.parameters())
     print(
         f"Pipeline start: run={run_name}, preset={preset} ({n_params:,} params), "
-        f"mode={mode}, device={device}, iters={start_iter}..{max_iters}"
+        f"mode={mode}, device={device} ({gpu_label}, ~{effective_cu_rate:.2f} CU/hr), "
+        f"budget={budget['cu_used']:.2f}/{max_cu:.2f} CU, iters={start_iter}..{max_iters}"
     )
 
-    buffer = ReplayBuffer(max_samples=int(_stage_defaults(resolve_active_stage(mode, start_iter))["max_buffer_samples"]))
+    buffer = ReplayBuffer(
+        max_samples=int(
+            _stage_defaults(
+                resolve_active_stage(mode, start_iter, float(budget["cu_used"]), float(max_cu))
+            )["max_buffer_samples"]
+        )
+    )
 
     for it in range(start_iter, max_iters + 1):
+        if max_cu > 0 and float(budget["cu_used"]) >= float(max_cu):
+            print(f"[BUDGET] Reached hard cap {float(budget['cu_used']):.2f} / {max_cu:.2f} CU. Exiting cleanly.")
+            break
         t_iter = time.perf_counter()
-        active_stage = resolve_active_stage(mode, it)
+        active_stage = resolve_active_stage(mode, it, float(budget["cu_used"]), float(max_cu))
         cfg = _stage_defaults(active_stage)
         if allowed_sizes is not None:
             cfg["allowed_sizes"] = allowed_sizes
@@ -469,7 +528,15 @@ def run_pipeline(
                 json.dumps(komi_probe, indent=2, ensure_ascii=False), encoding="utf-8"
             )
 
-        record["iter_total_sec"] = round(time.perf_counter() - t_iter, 2)
+        iter_sec = time.perf_counter() - t_iter
+        iter_cu = (iter_sec / 3600.0) * effective_cu_rate
+        budget["cu_used"] = round(float(budget["cu_used"]) + iter_cu, 4)
+        budget_path.write_text(json.dumps(budget, indent=2), encoding="utf-8")
+
+        record["iter_total_sec"] = round(iter_sec, 2)
+        record["iter_cu"] = round(iter_cu, 4)
+        record["cu_used"] = round(float(budget["cu_used"]), 3)
+        record["max_cu"] = round(float(max_cu), 2)
 
         torch.save(
             {
@@ -517,6 +584,9 @@ def run_pipeline(
             "value_loss": record["value_loss"],
             "avg_captures": record["avg_captures"],
             "max_chain_seen": int(komi_stats["max_chain_seen"]),
+            "cu_used": record["cu_used"],
+            "max_cu": record["max_cu"],
+            "gpu_name": gpu_label,
             "updated_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
         }
         (dash_dir / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -526,10 +596,12 @@ def run_pipeline(
             f"games/m={record['sp_games_per_min']} | "
             f"loss={record['train_loss']:.4f} (pol={record['policy_loss']:.4f}, val={record['value_loss']:.4f}) | "
             f"elo={record.get('elo_estimate', '-')} | vs_heur={record.get('vs_heur_score', '-')} | "
-            f"cap={record['avg_captures']} max_chain={record['max_chain_seen']}"
+            f"cu={record['cu_used']:.2f}/{record['max_cu']:.1f}"
         )
 
-        if github_repo and gh_token and ((it % max(1, sync_every) == 0) or (it == max_iters)):
+        budget_hit = (max_cu > 0) and (float(budget["cu_used"]) >= float(max_cu))
+        should_sync = (it % max(1, sync_every) == 0) or (it == max_iters) or budget_hit
+        if github_repo and gh_token and should_sync:
             sync_upload_run(
                 github_repo,
                 run_name,
@@ -539,6 +611,10 @@ def run_pipeline(
                 dashboard_repo=dashboard_repo,
             )
             print(f"[Iter {it:03d}] Synced checkpoints, metrics & gh-pages dashboard ({github_repo} / run-{run_name})")
+
+        if budget_hit:
+            print(f"[BUDGET] Reached hard cap {float(budget['cu_used']):.2f} / {max_cu:.2f} CU. Exiting cleanly.")
+            break
 
     print(f"Finished pipeline run '{run_name}'. Metrics: {metrics_path}")
     return metrics_path
@@ -568,6 +644,9 @@ def main() -> None:
     parser.add_argument("--max-replay-shards", type=int, default=80)
     parser.add_argument("--compile-mode", type=str, default=None, choices=["none", "default", "reduce-overhead"])
     parser.add_argument("--no-async", action="store_true")
+    parser.add_argument("--max-cu", type=float, default=48.0, help="Hard CU budget cap (0 to disable)")
+    parser.add_argument("--cu-per-hour", type=float, default=None, help="Override estimated CU/hr burn rate")
+    parser.add_argument("--init-cu-used", type=float, default=0.0, help="Initial spent CU if budget.json missing")
     args = parser.parse_args()
 
     run_pipeline(
@@ -588,6 +667,9 @@ def main() -> None:
         max_replay_shards=args.max_replay_shards,
         compile_mode=args.compile_mode,
         use_async=(not args.no_async),
+        max_cu=args.max_cu,
+        cu_per_hour=args.cu_per_hour,
+        init_cu_used=args.init_cu_used,
     )
 
 

@@ -193,12 +193,16 @@ def sync_upload_run(
     release = ensure_release(repo, tag, token)
 
     ckpt_dir = run_dir / "checkpoints"
+    dash_dir = run_dir / "dashboard_data"
     upload_pairs = [
         ("latest.pt", ckpt_dir / "latest.pt"),
         ("best.pt", ckpt_dir / "best.pt"),
         ("anchors.json", run_dir / "anchors.json"),
+        ("budget.json", run_dir / "budget.json"),
         ("metrics.jsonl", run_dir / "metrics.jsonl"),
         ("opening_komi_probe.json", run_dir / "opening_komi_probe.json"),
+        ("komi_stats.json", dash_dir / "komi_stats.json"),
+        ("games.json", dash_dir / "games.json"),
     ]
     anchors_path = run_dir / "anchors.json"
     if anchors_path.exists():
@@ -271,8 +275,11 @@ def sync_restore_run(
 
     got_latest = download_asset(repo, release, "latest.pt", ckpt_dir / "latest.pt", token)
     download_asset(repo, release, "best.pt", ckpt_dir / "best.pt", token)
+    download_asset(repo, release, "budget.json", run_dir / "budget.json", token)
     download_asset(repo, release, "metrics.jsonl", run_dir / "metrics.jsonl", token)
     download_asset(repo, release, "opening_komi_probe.json", run_dir / "opening_komi_probe.json", token)
+    download_asset(repo, release, "komi_stats.json", dash_dir / "komi_stats.json", token)
+    download_asset(repo, release, "games.json", dash_dir / "games.json", token)
     if download_asset(repo, release, "anchors.json", run_dir / "anchors.json", token):
         try:
             anchors_list = json.loads((run_dir / "anchors.json").read_text(encoding="utf-8"))

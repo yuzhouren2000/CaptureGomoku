@@ -394,11 +394,36 @@ class TestMCTSAndPipeline(unittest.TestCase):
         self.assertGreater(float(pi[2]), 0.0)
 
     def test_stage_curriculum_resolution(self) -> None:
-        self.assertEqual(resolve_active_stage("auto", 1), "stage1")
-        self.assertEqual(resolve_active_stage("auto", 100), "stage1")
-        self.assertEqual(resolve_active_stage("auto", 101), "stage2")
-        self.assertEqual(resolve_active_stage("auto", 350), "stage2")
-        self.assertEqual(resolve_active_stage("auto", 351), "stage3")
+        self.assertEqual(resolve_active_stage("auto", 1, cu_used=5.0, max_cu=48.0), "stage1")
+        self.assertEqual(resolve_active_stage("auto", 1, cu_used=20.0, max_cu=48.0), "stage2")
+        self.assertEqual(resolve_active_stage("auto", 1, cu_used=40.0, max_cu=48.0), "stage3")
+        self.assertEqual(resolve_active_stage("auto", 1, cu_used=0.0, max_cu=0.0), "stage1")
+        self.assertEqual(resolve_active_stage("auto", 101, cu_used=0.0, max_cu=0.0), "stage2")
+        self.assertEqual(resolve_active_stage("auto", 351, cu_used=0.0, max_cu=0.0), "stage3")
+
+    def test_cu_based_stage_and_budget_stop(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            metrics_path = run_pipeline(
+                drive_dir=Path(tmp),
+                run_name="budget_stop_test",
+                preset="tiny",
+                mode="smoke",
+                max_iters=5,
+                device_str="cpu",
+                allowed_sizes=[7],
+                games_per_iter=2,
+                train_steps_per_iter=2,
+                max_cu=0.0001,
+                cu_per_hour=36.0,
+            )
+            lines = metrics_path.read_text(encoding="utf-8").strip().splitlines()
+            self.assertEqual(len(lines), 1)
+            rec = json.loads(lines[0])
+            self.assertGreaterEqual(rec["cu_used"], 0.0001)
+            budget_path = metrics_path.parent / "budget.json"
+            self.assertTrue(budget_path.exists())
+            b = json.loads(budget_path.read_text(encoding="utf-8"))
+            self.assertEqual(b["max_cu"], 0.0001)
 
     def test_end_to_end_smoke_cpu(self) -> None:
         model = CaptureGomokuNet("tiny").eval()
