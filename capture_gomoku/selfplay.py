@@ -49,6 +49,103 @@ def _komi_bucket_key(rb: int, rw: int) -> str:
     return "other"
 
 
+def _build_cycle_groups(
+    sizes: List[int],
+    size_weights: Dict[int, float],
+    sizes_per_iter: int,
+    cycle_idx: int,
+) -> List[List[int]]:
+    deck: List[int] = []
+    min_w = min(float(size_weights.get(s, 1.0)) for s in sizes)
+    for s in sizes:
+        cnt = max(1, min(4, int(round(float(size_weights.get(s, 1.0)) / max(1e-6, min_w)))))
+        deck.extend([int(s)] * cnt)
+
+    rem = len(deck) % sizes_per_iter
+    if rem != 0:
+        need = sizes_per_iter - rem
+        sorted_by_w = sorted(sizes, key=lambda x: (-float(size_weights.get(x, 1.0)), x))
+        tail = set(deck[-rem:])
+        for s in sorted_by_w:
+            if need <= 0:
+                break
+            if int(s) not in tail:
+                deck.append(int(s))
+                tail.add(int(s))
+                need -= 1
+        while need > 0:
+            for s in sorted_by_w:
+                if need <= 0:
+                    break
+                deck.append(int(s))
+                need -= 1
+
+    pairs_per_cycle = max(1, len(deck) // sizes_per_iter)
+    rng = np.random.default_rng(10007 + cycle_idx * 97 + len(sizes) * 13)
+    perm = list(rng.permutation(len(deck)))
+    shuffled = [deck[i] for i in perm]
+    groups = [shuffled[i * sizes_per_iter : (i + 1) * sizes_per_iter] for i in range(pairs_per_cycle)]
+
+    for gi in range(len(groups)):
+        if len(set(groups[gi])) == sizes_per_iter:
+            continue
+        for pos in range(sizes_per_iter):
+            if groups[gi].count(groups[gi][pos]) <= 1:
+                continue
+            swapped = False
+            for gj in range(len(groups)):
+                if gj == gi:
+                    continue
+                for pos2 in range(sizes_per_iter):
+                    a, b = groups[gi][pos], groups[gj][pos2]
+                    if a == b:
+                        continue
+                    if b not in groups[gi] and a not in groups[gj]:
+                        groups[gi][pos], groups[gj][pos2] = b, a
+                        swapped = True
+                        break
+                if swapped:
+                    break
+        if len(set(groups[gi])) < sizes_per_iter:
+            w = np.array([float(size_weights.get(s, 1.0)) for s in sizes], dtype=np.float64)
+            w /= w.sum()
+            groups[gi] = [int(x) for x in rng.choice(sizes, size=sizes_per_iter, replace=False, p=w)]
+    return groups
+
+
+def _select_balanced_sizes(
+    sizes: List[int],
+    size_weights: Dict[int, float],
+    sizes_per_iter: int,
+    iteration: int,
+) -> List[int]:
+    """Deterministically cycle through weighted board sizes, prioritizing least-recently-seen sizes."""
+    sample_groups = _build_cycle_groups(sizes, size_weights, sizes_per_iter, cycle_idx=0)
+    pairs_per_cycle = max(1, len(sample_groups))
+    idx0 = max(0, int(iteration) - 1)
+    target_cycle = idx0 // pairs_per_cycle
+    target_slot = idx0 % pairs_per_cycle
+
+    last_seen: Dict[int, int] = {int(s): -1 for s in sizes}
+    cur_iter = 0
+    for c_idx in range(target_cycle + 1):
+        groups = sample_groups if c_idx == 0 else _build_cycle_groups(sizes, size_weights, sizes_per_iter, c_idx)
+        remaining = list(groups)
+        for s_idx in range(len(groups)):
+            # Pick the group whose stalest board size has gone longest without appearing
+            best_i = min(
+                range(len(remaining)),
+                key=lambda k: (min(last_seen[int(sz)] for sz in remaining[k]), sum(last_seen[int(sz)] for sz in remaining[k])),
+            )
+            chosen = remaining.pop(best_i)
+            for sz in chosen:
+                last_seen[int(sz)] = cur_iter
+            if c_idx == target_cycle and s_idx == target_slot:
+                return chosen
+            cur_iter += 1
+    return sample_groups[0]
+
+
 def sample_game_configs(
     num_games: int,
     seed: int = 0,
@@ -57,6 +154,7 @@ def sample_game_configs(
     size_weights: Optional[Dict[int, float]] = None,
     min_reserve: int = 10,
     max_reserve: int = 60,
+    iteration: Optional[int] = None,
 ) -> Dict[int, List[Tuple[int, int]]]:
     """Sample (board_size, init_rb, init_rw) configs grouped by board size."""
     rng = np.random.default_rng(seed)
@@ -70,7 +168,10 @@ def sample_game_configs(
     weights /= weights.sum()
 
     if sizes_per_iter is not None and 0 < sizes_per_iter < len(sizes):
-        active_sizes = rng.choice(sizes, size=sizes_per_iter, replace=False, p=weights)
+        if iteration is not None:
+            active_sizes = _select_balanced_sizes(sizes, wmap, int(sizes_per_iter), int(iteration))
+        else:
+            active_sizes = list(rng.choice(sizes, size=sizes_per_iter, replace=False, p=weights))
         active_w = np.array([wmap.get(int(s), 1.0) for s in active_sizes], dtype=np.float64)
         active_w /= active_w.sum()
     else:
@@ -143,6 +244,7 @@ def generate_selfplay_iteration(
         allowed_sizes=allowed_sizes,
         sizes_per_iter=sizes_per_iter,
         size_weights=size_weights,
+        iteration=iteration,
     )
 
     total_games = 0

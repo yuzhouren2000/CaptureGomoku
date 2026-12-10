@@ -48,6 +48,7 @@ def _stage_defaults(stage: str) -> Dict[str, object]:
             "temp_moves": 20,
             "late_temp": 0.15,
             "train_steps": 60,
+            "target_sample_reuse": None,
             "batch_size": 128,
             "max_buffer_samples": 100_000,
             "lr": 3e-4,
@@ -66,15 +67,18 @@ def _stage_defaults(stage: str) -> Dict[str, object]:
             "size_weights": STAGE1_WEIGHTS,
             "full_sims": 160,
             "fast_sims": 32,
-            "full_prob": 0.25,
+            "full_prob": 0.32,
             "num_concurrent": 96,
             "parallel_leaves": 4,
             "temp_moves": 20,
             "late_temp": 0.15,
-            "train_steps": 250,
+            "train_steps": 140,
+            "target_sample_reuse": 0.95,
+            "min_train_steps": 60,
+            "max_train_steps": 220,
             "batch_size": 256,
-            "max_buffer_samples": 140_000,
-            "lr": 3e-4,
+            "max_buffer_samples": 300_000,
+            "lr": 2e-4,
             "eval_every": 5,
             "anchor_every": 10,
             "heur_games_per_cfg": 2,
@@ -90,15 +94,18 @@ def _stage_defaults(stage: str) -> Dict[str, object]:
             "size_weights": STAGE23_WEIGHTS,
             "full_sims": 240,
             "fast_sims": 40,
-            "full_prob": 0.25,
+            "full_prob": 0.32,
             "num_concurrent": 96,
             "parallel_leaves": 4,
             "temp_moves": 16,
             "late_temp": 0.10,
-            "train_steps": 300,
+            "train_steps": 180,
+            "target_sample_reuse": 1.0,
+            "min_train_steps": 80,
+            "max_train_steps": 260,
             "batch_size": 256,
-            "max_buffer_samples": 350_000,
-            "lr": 2e-4,
+            "max_buffer_samples": 400_000,
+            "lr": 1.5e-4,
             "eval_every": 5,
             "anchor_every": 15,
             "heur_games_per_cfg": 2,
@@ -114,15 +121,18 @@ def _stage_defaults(stage: str) -> Dict[str, object]:
             "size_weights": STAGE23_WEIGHTS,
             "full_sims": 360,
             "fast_sims": 56,
-            "full_prob": 0.25,
+            "full_prob": 0.32,
             "num_concurrent": 96,
             "parallel_leaves": 4,
             "temp_moves": 12,
             "late_temp": 0.08,
-            "train_steps": 300,
+            "train_steps": 200,
+            "target_sample_reuse": 1.0,
+            "min_train_steps": 80,
+            "max_train_steps": 260,
             "batch_size": 256,
-            "max_buffer_samples": 450_000,
-            "lr": 8e-5,
+            "max_buffer_samples": 500_000,
+            "lr": 6e-5,
             "eval_every": 5,
             "anchor_every": 15,
             "heur_games_per_cfg": 2,
@@ -154,17 +164,32 @@ def estimate_cu_per_hour(device: torch.device) -> float:
     return 4.0
 
 
+def compute_adaptive_train_steps(
+    sp_samples: int,
+    batch_size: int,
+    target_reuse: float,
+    min_steps: int,
+    max_steps: int,
+) -> int:
+    """Choose gradient updates proportional to fresh self-play samples to prevent value overfitting."""
+    raw = int(round((float(sp_samples) * float(target_reuse)) / max(1, int(batch_size))))
+    return max(int(min_steps), min(int(max_steps), raw))
+
+
 def resolve_active_stage(
     mode: str,
     iteration: int,
     cu_used: float = 0.0,
     max_cu: float = 48.0,
+    start_cu: float = 0.0,
 ) -> str:
     if mode == "auto":
         if max_cu > 0:
-            if cu_used < max_cu * 0.25:
+            span = max(1e-6, float(max_cu) - float(start_cu))
+            progress = (float(cu_used) - float(start_cu)) / span
+            if progress < 0.25:
                 return "stage1"
-            if cu_used < max_cu * 0.73:
+            if progress < 0.73:
                 return "stage2"
             return "stage3"
         if iteration <= 100:
@@ -208,7 +233,7 @@ def run_pipeline(
     mode: str = "auto",
     max_iters: int = 100,
     lr: Optional[float] = None,
-    weight_decay: float = 1e-4,
+    weight_decay: float = 3e-4,
     seed: int = 42,
     device_str: Optional[str] = None,
     allowed_sizes: Optional[List[int]] = None,
@@ -288,9 +313,9 @@ def run_pipeline(
 
     anchors: List[Dict[str, object]] = _load_json_or(anchors_path, [])
     if not anchors:
-        a1_file = "anchor_iter_0001.pt"
-        torch.save({"model": ema_model.state_dict(), "preset": preset, "iteration": 1}, ckpt_dir / a1_file)
-        anchors = [{"iteration": 1, "elo": 0.0, "file": a1_file}]
+        a1_file = "anchor_iter_0000.pt"
+        torch.save({"model": ema_model.state_dict(), "preset": preset, "iteration": 0}, ckpt_dir / a1_file)
+        anchors = [{"iteration": 0, "elo": 0.0, "file": a1_file}]
         anchors_path.write_text(json.dumps(anchors, indent=2), encoding="utf-8")
 
     anchor_model = CaptureGomokuNet(preset=preset).to(device)
@@ -329,12 +354,14 @@ def run_pipeline(
     budget = _load_json_or(
         budget_path,
         {
+            "start_cu": float(init_cu_used),
             "cu_used": float(init_cu_used),
             "max_cu": float(max_cu),
             "gpu_name": gpu_label,
             "cu_per_hour": effective_cu_rate,
         },
     )
+    budget.setdefault("start_cu", float(init_cu_used))
     budget["max_cu"] = float(max_cu)
     budget["gpu_name"] = gpu_label
     budget["cu_per_hour"] = effective_cu_rate
@@ -350,7 +377,13 @@ def run_pipeline(
     buffer = ReplayBuffer(
         max_samples=int(
             _stage_defaults(
-                resolve_active_stage(mode, start_iter, float(budget["cu_used"]), float(max_cu))
+                resolve_active_stage(
+                    mode,
+                    start_iter,
+                    float(budget["cu_used"]),
+                    float(max_cu),
+                    float(budget.get("start_cu", 0.0)),
+                )
             )["max_buffer_samples"]
         )
     )
@@ -360,7 +393,13 @@ def run_pipeline(
             print(f"[BUDGET] Reached hard cap {float(budget['cu_used']):.2f} / {max_cu:.2f} CU. Exiting cleanly.")
             break
         t_iter = time.perf_counter()
-        active_stage = resolve_active_stage(mode, it, float(budget["cu_used"]), float(max_cu))
+        active_stage = resolve_active_stage(
+            mode,
+            it,
+            float(budget["cu_used"]),
+            float(max_cu),
+            float(budget.get("start_cu", 0.0)),
+        )
         cfg = _stage_defaults(active_stage)
         if allowed_sizes is not None:
             cfg["allowed_sizes"] = allowed_sizes
@@ -403,13 +442,26 @@ def run_pipeline(
         )
 
         buf_count = buffer.load_from_dir(replay_dir, max_shards=400)
+        if train_steps_per_iter is not None:
+            active_train_steps = int(train_steps_per_iter)
+        elif cfg.get("target_sample_reuse") is not None:
+            active_train_steps = compute_adaptive_train_steps(
+                sp_samples=int(sp_stats["total_samples"]),
+                batch_size=int(cfg["batch_size"]),
+                target_reuse=float(cfg["target_sample_reuse"]),
+                min_steps=int(cfg["min_train_steps"]),
+                max_steps=int(cfg["max_train_steps"]),
+            )
+        else:
+            active_train_steps = int(cfg["train_steps"])
+
         tr_stats, global_step = train_steps(
             model=model,
             ema_model=ema_model,
             optimizer=optimizer,
             buffer=buffer,
             device=device,
-            num_steps=int(cfg["train_steps"]),
+            num_steps=active_train_steps,
             batch_size=int(cfg["batch_size"]),
             global_step=global_step,
             seed=seed + it,
@@ -444,6 +496,7 @@ def run_pipeline(
             "preset": preset,
             "n_params": n_params,
             "has_cpp": sp_stats["has_cpp_engine"],
+            "train_steps": active_train_steps,
             "buffer_samples": buf_count,
             "sp_games": sp_stats["total_games"],
             "sp_samples": sp_stats["total_samples"],
@@ -513,7 +566,10 @@ def run_pipeline(
             record["vs_anchor_score"] = round(anc_score, 4)
             record["elo_estimate"] = round(est_elo, 1)
 
-            if it - int(cur_anchor["iteration"]) >= int(cfg["anchor_every"]):
+            if (
+                (it - int(cur_anchor["iteration"]) >= int(cfg["anchor_every"]))
+                or (int(cur_anchor["iteration"]) == 0 and it >= 5 and anc_score >= 0.95)
+            ):
                 new_a_file = f"anchor_iter_{it:04d}.pt"
                 torch.save({"model": ema_model.state_dict(), "preset": preset, "iteration": it}, ckpt_dir / new_a_file)
                 anchors.append({"iteration": it, "elo": round(est_elo, 1), "file": new_a_file})

@@ -74,6 +74,7 @@ public:
         }
         int target_cid = -1;
         const MCTSNode& old_root = nodes[0];
+        const int old_root_to_play = old_root.to_play;
         for (int i = 0; i < old_root.num_children; ++i) {
             int cid = old_root.child_start + i;
             if (nodes[cid].action_from_parent == action) {
@@ -102,6 +103,11 @@ public:
             if (new_parent == -1) {
                 copy.action_from_parent = -1;
                 copy.prior = 1.0f;
+                copy.to_play = new_root_state.to_play;
+                copy.is_terminal = new_root_state.done;
+                if (old_root_to_play != new_root_state.to_play) {
+                    copy.value_sum = -copy.value_sum;
+                }
             }
             new_nodes.push_back(copy);
             if (state_idx[old_id] >= 0) {

@@ -36,7 +36,13 @@ from capture_gomoku.engine import (
     make_batched_nn_eval,
 )
 from capture_gomoku.model import CaptureGomokuNet
-from capture_gomoku.pipeline import resolve_active_stage, run_pipeline
+from capture_gomoku.pipeline import (
+    STAGE1_WEIGHTS,
+    compute_adaptive_train_steps,
+    resolve_active_stage,
+    run_pipeline,
+)
+from capture_gomoku.selfplay import sample_game_configs
 
 
 class TestRules(unittest.TestCase):
@@ -393,6 +399,46 @@ class TestMCTSAndPipeline(unittest.TestCase):
         self.assertGreater(float(pi[0]), float(pi[2]))
         self.assertGreater(float(pi[2]), 0.0)
 
+    def test_balanced_board_size_sampling(self) -> None:
+        last_seen: dict[int, int] = {}
+        counts = {s: 0 for s in [7, 9, 11, 13, 15]}
+        max_gap = 0
+        for it in range(1, 9):
+            buckets = sample_game_configs(
+                num_games=40,
+                seed=42 + it,
+                allowed_sizes=[7, 9, 11, 13, 15],
+                sizes_per_iter=2,
+                size_weights=STAGE1_WEIGHTS,
+                iteration=it,
+            )
+            self.assertEqual(len(buckets), 2)
+            for s in buckets:
+                counts[s] += 1
+                if s in last_seen:
+                    max_gap = max(max_gap, it - last_seen[s])
+                last_seen[s] = it
+        for s, c in counts.items():
+            self.assertGreaterEqual(c, 2, f"Board size {s} appeared only {c} times")
+        self.assertLessEqual(max_gap, 4)
+
+    def test_adaptive_train_steps_and_start_cu_stages(self) -> None:
+        self.assertEqual(
+            compute_adaptive_train_steps(25_600, batch_size=256, target_reuse=0.95, min_steps=60, max_steps=220),
+            95,
+        )
+        self.assertEqual(
+            compute_adaptive_train_steps(5_000, batch_size=256, target_reuse=0.95, min_steps=60, max_steps=220),
+            60,
+        )
+        self.assertEqual(
+            compute_adaptive_train_steps(90_000, batch_size=256, target_reuse=0.95, min_steps=60, max_steps=220),
+            220,
+        )
+        self.assertEqual(resolve_active_stage("auto", 1, cu_used=12.0, max_cu=48.0, start_cu=7.5), "stage1")
+        self.assertEqual(resolve_active_stage("auto", 1, cu_used=20.0, max_cu=48.0, start_cu=7.5), "stage2")
+        self.assertEqual(resolve_active_stage("auto", 1, cu_used=40.0, max_cu=48.0, start_cu=7.5), "stage3")
+
     def test_stage_curriculum_resolution(self) -> None:
         self.assertEqual(resolve_active_stage("auto", 1, cu_used=5.0, max_cu=48.0), "stage1")
         self.assertEqual(resolve_active_stage("auto", 1, cu_used=20.0, max_cu=48.0), "stage2")
@@ -532,6 +578,41 @@ class TestCppParity(unittest.TestCase):
             logits_fwd = d4_transform_policy(logits, n, sym)
             logits_back = cpp.unpermute_logits_d4(sym, n, logits_fwd)
             np.testing.assert_allclose(logits_back, logits, atol=1e-5)
+
+    def test_cpp_advance_root_value_sign(self) -> None:
+        n = 7
+
+        def player_bias_eval(sp, gf, ph, lp):
+            b = sp.shape[0]
+            # gf[:, 15] == 1.0 iff BLACK is to play, 0.0 iff WHITE is to play
+            vals = np.where(gf[:, 15] > 0.5, 0.8, -0.8).astype(np.float32)
+            logits = np.zeros((b, n * n + NUM_LINE_ACTIONS), dtype=np.float32)
+            return logits, vals
+
+        res = run_selfplay_bucket(
+            n=n,
+            init_rb_list=[25],
+            init_rw_list=[25],
+            eval_fn=player_bias_eval,
+            num_concurrent=1,
+            full_sims=24,
+            fast_sims=12,
+            full_prob=0.5,
+            parallel_leaves=2,
+            seed=1234,
+        )
+        # First 10 plies cannot reach any 5-in-a-row capture or game end; gf[:, 15] identifies to_play.
+        # short_term_q = aux_targets[idx, 2] compares root_q at (idx + 10) converted to idx's perspective.
+        # With 10 alternating plies ahead, to_play matches, so root_q at idx+10 must keep the exact sign (+0.8 B / -0.8 W).
+        gf = res["global_feats"]
+        aux = res["aux_targets"]
+        self.assertGreaterEqual(res["num_samples"], 22)
+        for idx in range(10):
+            short_q = float(aux[idx, 2])
+            if gf[idx, 15] > 0.5:
+                self.assertGreater(short_q, 0.6, f"Black sample {idx} got corrupted root_q={short_q}")
+            else:
+                self.assertLess(short_q, -0.6, f"White sample {idx} got corrupted root_q={short_q}")
 
 
 if __name__ == "__main__":

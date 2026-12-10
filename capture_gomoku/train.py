@@ -26,7 +26,7 @@ from .game_py import (
 class ReplayBuffer:
     """Incremental dynamic-window buffer over .npz shards supporting mixed board sizes."""
 
-    def __init__(self, max_samples: int = 350_000, min_window: int = 25_000) -> None:
+    def __init__(self, max_samples: int = 350_000, min_window: int = 40_000) -> None:
         self.max_samples = int(max_samples)
         self.min_window = int(min_window)
         self.records: List[Dict[str, np.ndarray]] = []
@@ -66,7 +66,7 @@ class ReplayBuffer:
                 self.total_samples += m
                 self.total_seen_samples += m
 
-        effective_cap = min(self.max_samples, max(self.min_window, int(self.total_seen_samples * 0.45)))
+        effective_cap = min(self.max_samples, max(self.min_window, int(self.total_seen_samples * 0.55)))
         while self.total_samples > effective_cap and len(self.records) > 1:
             removed = self.records.pop(0)
             self.total_samples -= int(removed["values"].shape[0])
@@ -247,7 +247,7 @@ def train_steps(
         aux_short_q_loss = F.mse_loss(torch.tanh(aux_pred[:, 2]), aux_targets[:, 2])
         aux_loss = 0.15 * aux_diff_loss + 0.05 * aux_ply_loss + 0.25 * aux_short_q_loss
 
-        loss = policy_loss + 1.5 * value_loss + aux_loss
+        loss = policy_loss + 0.65 * value_loss + aux_loss
 
         if use_scaler:
             scaler.scale(loss).backward()
