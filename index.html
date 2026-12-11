@@ -165,7 +165,7 @@
       </div>
       <div class="replay-layout">
         <div class="board-wrap">
-          <canvas id="board-canvas" width="520" height="520"></canvas>
+          <canvas id="board-canvas" width="520" height="520" aria-label="棋盘"></canvas>
         </div>
         <div class="replay-sidebar">
           <div class="players-status">
@@ -196,6 +196,12 @@
           <input type="range" id="ply-slider" min="0" max="0" value="0" class="ply-slider" />
           <div class="ply-counter" id="ply-counter">步数: 0 / 0</div>
 
+          <section class="replay-analysis" aria-labelledby="candidate-title">
+            <h3 id="candidate-title">MCTS 候选动作</h3>
+            <div id="candidate-list" class="candidate-list">暂无棋谱数据</div>
+            <h3>双方估计胜率</h3>
+            <div id="replay-winrate" class="replay-winrate">暂无棋谱数据</div>
+          </section>
           <div class="move-log" id="move-log"></div>
         </div>
       </div>

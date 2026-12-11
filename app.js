@@ -20,6 +20,9 @@
   let allGames = [];
   let replayTimeline = [];
   let currentStep = 0;
+  let selectedGame = null;
+  let replayAnalysis = [];
+  let replayHasAnalysis = false;
   let playTimer = null;
 
   async function fetchJson(path, fallback) {
@@ -409,7 +412,152 @@
     return timeline;
   }
 
-  function drawBoard(st) {
+  function decodeReplayAnalysis(game, length) {
+    const analysis = Array.isArray(game.analysis) ? game.analysis : [];
+    const validRate = n => Number.isInteger(n) && n >= 0 && n <= 1000;
+    return Array.from({ length }, (_, i) => {
+      const entry = analysis[i];
+      if (i >= (game.moves || []).length || !Array.isArray(entry) || !validRate(entry[0])) return null;
+      const candidates = (Array.isArray(entry[1]) ? entry[1] : []).filter(c =>
+        Array.isArray(c) && Number.isInteger(c[0]) && c[0] >= 0 && c[0] < game.n ** 2 + 20 &&
+        Number.isInteger(c[1]) && c[1] > 0 && validRate(c[2])
+      ).slice(0, 3);
+      return { blackRate: entry[0], candidates };
+    });
+  }
+
+  const replayPercent = rate => (rate / 10).toFixed(1) + "%";
+
+  function markCandidates(ctx, st, candidates, pad, cell) {
+    const { n, phase, lastPlace } = st;
+    const nn = n * n;
+    ctx.save();
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    for (const [[action, , rate], i] of candidates.map((c, i) => [c, i]).reverse()) {
+      let r, c;
+      if (phase === PHASE_CHOOSE_LINE && action >= nn && lastPlace >= 0) {
+        const line = action - nn, [dr, dc] = AXES[Math.floor(line / 5)];
+        const offset = line % 5, r0 = Math.floor(lastPlace / n), c0 = lastPlace % n;
+        ctx.strokeStyle = ["#22d3a5", "#fbbf24", "#60a5fa"][i];
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(pad + (c0 - offset * dc) * cell, pad + (r0 - offset * dr) * cell);
+        ctx.lineTo(pad + (c0 + (4 - offset) * dc) * cell, pad + (r0 + (4 - offset) * dr) * cell);
+        ctx.stroke();
+        // Keep numbers for overlapping five-stone lines out of the board drawing.
+        continue;
+      }
+      if (action >= nn || (phase === PHASE_PLACE && st.board[action] !== EMPTY) ||
+          (phase === PHASE_REMOVE && st.board[action] !== -st.toPlay)) continue;
+      r = Math.floor(action / n); c = action % n;
+      const x = pad + c * cell, y = pad + r * cell;
+      const w = Math.min(46, cell * 0.94), h = Math.min(20, cell * 0.62);
+      ctx.fillStyle = "#083b31";
+      ctx.fillRect(x - w / 2, y - h / 2, w, h);
+      ctx.strokeStyle = ["#22d3a5", "#fbbf24", "#60a5fa"][i];
+      ctx.lineWidth = 2;
+      ctx.strokeRect(x - w / 2, y - h / 2, w, h);
+      ctx.font = "600 12px sans-serif";
+      ctx.fillStyle = "#f0fdfa";
+      ctx.fillText(Math.round(rate / 10) + "%", x, y + 1);
+    }
+    ctx.restore();
+  }
+
+  function renderCandidates(st, analysis) {
+    const el = document.getElementById("candidate-list");
+    if (!analysis || !analysis.candidates.length) {
+      el.textContent = currentStep === replayTimeline.length - 1 && currentStep > 0 ?
+        "棋谱结束，无候选动作" : replayHasAnalysis ?
+        "此步没有搜索记录（例如只有一个合法动作）" : "这局棋谱未记录搜索数据";
+      return;
+    }
+    const who = st.toPlay === BLACK ? "黑方" : "白方";
+    const colors = ["#22d3a5", "#fbbf24", "#60a5fa"];
+    el.innerHTML = '<table aria-label="MCTS 候选动作"><thead><tr><th>候选动作</th><th>' + who +
+      '估计胜率</th><th>访问次数</th></tr></thead><tbody>' + analysis.candidates.map(([action, visits, rate], i) => {
+        const label = action >= st.n ** 2 ? "连线 #" + (action - st.n ** 2) :
+          (st.phase === PHASE_REMOVE ? "移除 " : "落子 ") + "(" + Math.floor(action / st.n) + ", " + action % st.n + ")";
+        return '<tr><td><span class="candidate-rank" style="color:' + colors[i] + '">● ' + (i + 1) + '</span> ' + label +
+          '</td><td>' + replayPercent(rate) + '</td><td>' + visits + '</td></tr>';
+      }).join("") + '</tbody></table>';
+  }
+
+  const replayPlot = { width: 360, height: 130, left: 34, right: 346, top: 28, bottom: 108 };
+  const replaySeries = [
+    { side: "黑方", color: "#60a5fa", dash: "none", rate: s => s.blackRate },
+    { side: "白方", color: "#f1f5f9", dash: "4 3", rate: s => 1000 - s.blackRate },
+  ];
+  const replayX = i => replayPlot.left + (replayPlot.right - replayPlot.left) * i / Math.max(1, replayTimeline.length - 1);
+  const replayY = rate => replayPlot.bottom - (replayPlot.bottom - replayPlot.top) * rate / 1000;
+
+  function renderReplayCurve() {
+    const el = document.getElementById("replay-winrate");
+    if (!replayHasAnalysis) {
+      el.textContent = "这局棋谱未记录逐步胜率";
+      return;
+    }
+    const { width, height, left, right, top, bottom } = replayPlot;
+    const last = replayTimeline.length - 1;
+    const grid = [0, 500, 1000].map(rate => {
+      const y = replayY(rate);
+      return `<line x1="${left}" x2="${right}" y1="${y}" y2="${y}" stroke="#43526a" stroke-dasharray="${rate === 500 ? "3 3" : "none"}"/>
+        <text x="${left - 4}" y="${y + 3}" text-anchor="end">${rate / 10}%</text>`;
+    }).join("");
+    const curves = replaySeries.map(({ side, color, dash, rate }, j) => {
+      const pointFill = j ? "none" : color;
+      let path = "", prev = false;
+      const isolated = [];
+      replayAnalysis.forEach((s, i) => {
+        if (!s) { prev = false; return; }
+        const x = replayX(i).toFixed(2), y = replayY(rate(s)).toFixed(2);
+        path += `${prev ? "L" : "M"}${x},${y}`;
+        if (!prev && !replayAnalysis[i + 1]) {
+          isolated.push(`<circle cx="${x}" cy="${y}" r="${j ? 3.5 : 2}" fill="${pointFill}" stroke="${color}"/>`);
+        }
+        prev = true;
+      });
+      const legendX = left + j * 62;
+      const stroke = `stroke="${color}" stroke-width="2" stroke-dasharray="${dash}"`;
+      return `<line x1="${legendX}" x2="${legendX + 17}" y1="9" y2="9" ${stroke}/>
+        <text x="${legendX + 22}" y="12">${side}</text>
+        <path d="${path}" fill="none" ${stroke}/>${isolated.join("")}
+        <circle id="winrate-dot-${j}" r="${j ? 5 : 3}" fill="${pointFill}" stroke="${color}" stroke-width="1.5"/>`;
+    }).join("");
+    el.innerHTML = `<svg role="img" aria-label="黑白双方估计胜率随步数变化，共用百分比纵轴" viewBox="0 0 ${width} ${height}" fill="#aab9cf" font-size="10">
+      ${grid}<line id="winrate-cursor" y1="${top}" y2="${bottom}" stroke="#fbbf24" stroke-dasharray="3 3"/>${curves}
+      <text x="${left}" y="124" text-anchor="middle">0</text><text x="180" y="124" text-anchor="middle">步数</text>
+      <text x="${right}" y="124" text-anchor="middle">${last}</text></svg><div id="winrate-current"></div>`;
+    const svg = el.querySelector("svg");
+    svg.addEventListener("click", e => {
+      const box = svg.getBoundingClientRect();
+      if (!box.width) return;
+      const px = (e.clientX - box.left) * width / box.width;
+      stopAutoPlay();
+      showStep(Math.round((px - left) * last / (right - left)));
+    });
+  }
+
+  function updateReplayCurve(analysis) {
+    if (!replayHasAnalysis) return;
+    const x = replayX(currentStep);
+    const cursor = document.getElementById("winrate-cursor");
+    cursor.setAttribute("x1", x);
+    cursor.setAttribute("x2", x);
+    replaySeries.forEach(({ rate }, j) => {
+      const dot = document.getElementById(`winrate-dot-${j}`);
+      dot.style.display = analysis ? "" : "none";
+      if (analysis) {
+        dot.setAttribute("cx", x);
+        dot.setAttribute("cy", replayY(rate(analysis)));
+      }
+    });
+    const rates = analysis ? replaySeries.map(({ side, rate }) => `${side} ${replayPercent(rate(analysis))}`).join(" · ") : "暂无搜索估值";
+    document.getElementById("winrate-current").textContent = `第 ${currentStep} 步 · ${rates}`;
+  }
+
+  function drawBoard(st, candidates) {
     const canvas = document.getElementById("board-canvas");
     const ctx = canvas.getContext("2d");
     const size = canvas.width;
@@ -485,13 +633,17 @@
         }
       }
     }
+    markCandidates(ctx, st, candidates, pad, cell);
   }
 
   function showStep(idx) {
     if (!replayTimeline.length) return;
     currentStep = Math.max(0, Math.min(replayTimeline.length - 1, idx));
     const st = replayTimeline[currentStep];
-    drawBoard(st);
+    const analysis = replayAnalysis[currentStep];
+    drawBoard(st, analysis?.candidates ?? []);
+    renderCandidates(st, analysis);
+    updateReplayCurve(analysis);
 
     document.getElementById("b-res").textContent = st.rb;
     document.getElementById("b-on").textContent = st.onB;
@@ -523,7 +675,11 @@
     stopAutoPlay();
     const g = allGames[idx];
     if (!g) return;
+    selectedGame = g;
     replayTimeline = buildReplayTimeline(g);
+    replayAnalysis = decodeReplayAnalysis(g, replayTimeline.length);
+    replayHasAnalysis = replayAnalysis.some(Boolean);
+    renderReplayCurve();
     const slider = document.getElementById("ply-slider");
     slider.max = String(replayTimeline.length - 1);
     const logEl = document.getElementById("move-log");
@@ -574,7 +730,9 @@
     renderKomiTables(openingKomi || [], komiStats);
 
     if (Array.isArray(games) && games.length) {
-      const prevLen = allGames.length;
+      const key = g => JSON.stringify([g.iteration, g.n, g.rb, g.rw, g.moves]);
+      const selectedKey = selectedGame && key(selectedGame);
+      const selectedIndex = games.findIndex(g => key(g) === selectedKey);
       allGames = games;
       const sel = document.getElementById("game-select");
       sel.innerHTML = games.map((g, i) => {
@@ -582,9 +740,13 @@
         const tr = TERM_LABELS[g.term_reason] || "";
         return `<option value="${i}">Iter ${g.iteration ?? "?"} · ${g.n}×${g.n} (${g.rb}:${g.rw}) · ${w} (${tr}) · 收子${g.captures} 连击${g.max_chain}</option>`;
       }).join("");
-      if (prevLen === 0) {
+      if (!selectedGame) {
         loadSelectedGame(games.length - 1);
         sel.value = String(games.length - 1);
+      } else {
+        // Keep the current replay running even when the rolling window drops it.
+        if (selectedIndex < 0) sel.insertAdjacentHTML("afterbegin", '<option value="-1" disabled>当前棋谱（已移出最新列表）</option>');
+        sel.value = String(selectedIndex);
       }
     }
   }
