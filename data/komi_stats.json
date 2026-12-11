@@ -1,36 +1,36 @@
 {
-  "total_games": 19200,
-  "total_captures": 325030,
+  "total_games": 19584,
+  "total_captures": 332946,
   "max_chain_seen": 7,
   "term_counts": {
     "wiped_out": 0,
-    "reserve_exhausted": 15669,
-    "board_full": 3484,
-    "max_plies": 47
+    "reserve_exhausted": 16023,
+    "board_full": 3512,
+    "max_plies": 49
   },
   "buckets": {
     "7x7|equal": {
-      "games": 3770,
-      "black_wins": 1259,
-      "white_wins": 2510,
+      "games": 3808,
+      "black_wins": 1270,
+      "white_wins": 2537,
       "draws": 1
     },
     "7x7|other": {
-      "games": 555,
-      "black_wins": 264,
-      "white_wins": 280,
+      "games": 559,
+      "black_wins": 265,
+      "white_wins": 283,
       "draws": 11
     },
     "7x7|w_plus_3_5": {
-      "games": 219,
+      "games": 221,
       "black_wins": 51,
-      "white_wins": 163,
+      "white_wins": 165,
       "draws": 5
     },
     "7x7|b_plus_3_5": {
-      "games": 187,
-      "black_wins": 161,
-      "white_wins": 24,
+      "games": 191,
+      "black_wins": 164,
+      "white_wins": 25,
       "draws": 2
     },
     "7x7|b_plus_1_2": {
@@ -40,45 +40,45 @@
       "draws": 26
     },
     "7x7|w_plus_1_2": {
-      "games": 147,
+      "games": 148,
       "black_wins": 51,
-      "white_wins": 96,
+      "white_wins": 97,
       "draws": 0
     },
     "15x15|other": {
-      "games": 359,
-      "black_wins": 174,
-      "white_wins": 185,
+      "games": 378,
+      "black_wins": 184,
+      "white_wins": 194,
       "draws": 0
     },
     "15x15|b_plus_1_2": {
-      "games": 109,
-      "black_wins": 73,
-      "white_wins": 35,
+      "games": 112,
+      "black_wins": 75,
+      "white_wins": 36,
       "draws": 1
     },
     "15x15|equal": {
-      "games": 2589,
-      "black_wins": 1180,
-      "white_wins": 1390,
+      "games": 2695,
+      "black_wins": 1224,
+      "white_wins": 1452,
       "draws": 19
     },
     "15x15|w_plus_3_5": {
-      "games": 132,
-      "black_wins": 47,
-      "white_wins": 85,
+      "games": 138,
+      "black_wins": 48,
+      "white_wins": 90,
       "draws": 0
     },
     "15x15|w_plus_1_2": {
-      "games": 88,
-      "black_wins": 44,
-      "white_wins": 42,
+      "games": 92,
+      "black_wins": 46,
+      "white_wins": 44,
       "draws": 2
     },
     "15x15|b_plus_3_5": {
-      "games": 128,
-      "black_wins": 98,
-      "white_wins": 30,
+      "games": 133,
+      "black_wins": 102,
+      "white_wins": 31,
       "draws": 0
     },
     "9x9|equal": {
@@ -118,34 +118,34 @@
       "draws": 7
     },
     "13x13|equal": {
-      "games": 2285,
-      "black_wins": 1043,
-      "white_wins": 1223,
-      "draws": 19
+      "games": 2392,
+      "black_wins": 1096,
+      "white_wins": 1276,
+      "draws": 20
     },
     "13x13|other": {
-      "games": 315,
-      "black_wins": 157,
-      "white_wins": 157,
+      "games": 329,
+      "black_wins": 160,
+      "white_wins": 168,
       "draws": 1
     },
     "13x13|w_plus_1_2": {
-      "games": 109,
-      "black_wins": 47,
+      "games": 112,
+      "black_wins": 50,
       "white_wins": 62,
       "draws": 0
     },
     "13x13|b_plus_3_5": {
-      "games": 122,
-      "black_wins": 84,
-      "white_wins": 38,
+      "games": 125,
+      "black_wins": 86,
+      "white_wins": 39,
       "draws": 0
     },
     "13x13|w_plus_3_5": {
-      "games": 125,
-      "black_wins": 50,
-      "white_wins": 75,
-      "draws": 0
+      "games": 131,
+      "black_wins": 53,
+      "white_wins": 77,
+      "draws": 1
     },
     "11x11|equal": {
       "games": 2063,
@@ -184,8 +184,8 @@
       "draws": 0
     },
     "13x13|b_plus_1_2": {
-      "games": 79,
-      "black_wins": 49,
+      "games": 85,
+      "black_wins": 55,
       "white_wins": 28,
       "draws": 2
     },
@@ -286,33 +286,33 @@
       "draws": 0
     },
     "10x10|equal": {
-      "games": 170,
-      "black_wins": 72,
-      "white_wins": 98,
+      "games": 204,
+      "black_wins": 86,
+      "white_wins": 118,
       "draws": 0
     },
     "10x10|other": {
-      "games": 30,
-      "black_wins": 16,
-      "white_wins": 14,
+      "games": 40,
+      "black_wins": 22,
+      "white_wins": 18,
       "draws": 0
     },
     "10x10|b_plus_1_2": {
-      "games": 7,
+      "games": 9,
       "black_wins": 6,
-      "white_wins": 1,
+      "white_wins": 3,
       "draws": 0
     },
     "10x10|w_plus_3_5": {
-      "games": 11,
+      "games": 12,
       "black_wins": 3,
-      "white_wins": 8,
+      "white_wins": 9,
       "draws": 0
     },
     "10x10|w_plus_1_2": {
-      "games": 5,
-      "black_wins": 5,
-      "white_wins": 0,
+      "games": 8,
+      "black_wins": 6,
+      "white_wins": 2,
       "draws": 0
     },
     "8x8|b_plus_1_2": {
@@ -322,9 +322,9 @@
       "draws": 0
     },
     "10x10|b_plus_3_5": {
-      "games": 5,
-      "black_wins": 2,
-      "white_wins": 3,
+      "games": 8,
+      "black_wins": 4,
+      "white_wins": 4,
       "draws": 0
     },
     "14x14|b_plus_3_5": {
