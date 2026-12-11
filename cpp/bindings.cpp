@@ -27,6 +27,23 @@ struct PendingLeaf {
     std::vector<int> path;
 };
 
+struct CandidateAnalysis {
+    int action;
+    int visits;
+    int win_rate;
+};
+
+struct MoveAnalysis {
+    bool available = false;
+    int black_win_rate = 0;
+    std::vector<CandidateAnalysis> candidates;
+};
+
+// Store probabilities in tenths of a percent to keep replay uploads compact.
+int win_rate_from_q(float q) {
+    return static_cast<int>(std::lround(std::clamp((1.0f + q) * 500.0f, 0.0f, 1000.0f)));
+}
+
 struct SelfPlaySlot {
     GameState state;
     SearchTree tree;
@@ -37,6 +54,7 @@ struct SelfPlaySlot {
     bool tree_valid = false;
     std::vector<RecordedSample> ep_samples;
     std::vector<int> ep_moves;
+    std::vector<MoveAnalysis> ep_analysis;
 };
 
 inline py::tuple build_eval_tensors(
@@ -121,6 +139,7 @@ py::dict run_batched_selfplay(
             slots[g].state.reset(n, init_rb_list[next_game_idx], init_rw_list[next_game_idx]);
             slots[g].ep_samples.clear();
             slots[g].ep_moves.clear();
+            slots[g].ep_analysis.clear();
             slots[g].move_active = false;
             slots[g].finished = false;
             slots[g].tree_valid = false;
@@ -145,6 +164,25 @@ py::dict run_batched_selfplay(
         py::dict data;
     };
     std::vector<ReplayEntry> best_replays;
+
+    auto replay_data = [](const py::dict& summary, const SelfPlaySlot& slot) {
+        py::dict replay = summary.attr("copy")().cast<py::dict>();
+        replay["moves"] = slot.ep_moves;
+        py::list analysis;
+        for (const MoveAnalysis& move : slot.ep_analysis) {
+            if (!move.available) {
+                analysis.append(py::none());
+                continue;
+            }
+            py::list candidates;
+            for (const CandidateAnalysis& child : move.candidates) {
+                candidates.append(py::make_tuple(child.action, child.visits, child.win_rate));
+            }
+            analysis.append(py::make_tuple(move.black_win_rate, candidates));
+        }
+        replay["analysis"] = analysis;
+        return replay;
+    };
 
     auto flush_episode = [&](int g) {
         SelfPlaySlot& sl = slots[g];
@@ -173,16 +211,12 @@ py::dict run_batched_selfplay(
 
         int r_score = sl.state.max_chain * 10 + sl.state.total_captures + (winner != EMPTY ? 1 : 0);
         if (best_replays.size() < 4) {
-            py::dict rep = py::dict(gsum);
-            rep["moves"] = sl.ep_moves;
-            best_replays.push_back(ReplayEntry{r_score, rep});
+            best_replays.push_back(ReplayEntry{r_score, replay_data(gsum, sl)});
         } else {
             auto min_it = std::min_element(best_replays.begin(), best_replays.end(),
                 [](const ReplayEntry& a, const ReplayEntry& b) { return a.score < b.score; });
             if (r_score > min_it->score) {
-                py::dict rep = py::dict(gsum);
-                rep["moves"] = sl.ep_moves;
-                *min_it = ReplayEntry{r_score, rep};
+                *min_it = ReplayEntry{r_score, replay_data(gsum, sl)};
             }
         }
 
@@ -229,6 +263,7 @@ py::dict run_batched_selfplay(
             if (legal_buf.size() == 1) {
                 int forced_a = legal_buf[0];
                 sl.ep_moves.push_back(forced_a);
+                sl.ep_analysis.emplace_back();
                 sl.state.step(forced_a);
                 if (use_subtree_reuse && sl.tree_valid) {
                     sl.tree_valid = sl.tree.advance_root(forced_a, sl.state);
@@ -395,6 +430,29 @@ py::dict run_batched_selfplay(
 
                 float temp = (sl.state.ply < temp_moves) ? 1.0f : late_temp;
                 int action = sl.tree.pick_action(temp, rng);
+                MoveAnalysis analysis;
+                const MCTSNode& root = sl.tree.nodes[0];
+                if (root.visits > 0) {
+                    analysis.available = true;
+                    const float root_q = static_cast<float>(root.value_sum / root.visits);
+                    analysis.black_win_rate = win_rate_from_q(root_q * sl.state.to_play);
+                    for (int i = 0; i < root.num_children; ++i) {
+                        const MCTSNode& child = sl.tree.nodes[root.child_start + i];
+                        if (child.visits > 0) {
+                            // The edge Q is already in the parent (current player) perspective.
+                            const float q = static_cast<float>(child.value_sum / child.visits);
+                            analysis.candidates.push_back({child.action_from_parent, child.visits, win_rate_from_q(q)});
+                        }
+                    }
+                    auto ranked = [](const CandidateAnalysis& left, const CandidateAnalysis& right) {
+                        return left.visits != right.visits ? left.visits > right.visits : left.action < right.action;
+                    };
+                    const size_t keep = std::min<size_t>(3, analysis.candidates.size());
+                    std::partial_sort(analysis.candidates.begin(), analysis.candidates.begin() + keep,
+                                      analysis.candidates.end(), ranked);
+                    analysis.candidates.resize(keep);
+                }
+                sl.ep_analysis.push_back(std::move(analysis));
                 sl.ep_moves.push_back(action);
                 sl.state.step(action);
                 if (use_subtree_reuse) {

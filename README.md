@@ -7,6 +7,10 @@ AlphaZero / KataGo-style AI for CaptureGomoku (variable square boards `7x7..15x1
 - **KataGo-Inspired Hybrid Transformer (`capture_gomoku/model.py`)**: Interleaved Nested Bottleneck Conv blocks (`GlobalPoolBias`, `MaskedRMSNorm2d`) and `2D-RoPE` Self-Attention + SwiGLU FFN with strict spatial padding invariance.
 - **Generalized Training (`capture_gomoku/selfplay.py`, `train.py`, `eval.py`, `pipeline.py`)**: D4 8-fold symmetry augmentation (including 20-way `CHOOSE_LINE` permutations), mixed-size padded training, opening komi / first-mover advantage probe, and resumable Google Drive checkpoints.
 
+## Replay analysis
+
+New self-play replays record MCTS results before each action in `analysis`, aligned with `moves`. A search entry is `[black_win_rate, [[action, visits, win_rate], ...]]`, with up to three visited actions ranked by visit count. Candidate rates use the current player's perspective. The chart plots Black's and White's complementary estimates on one axis. Rates are tenths of a percent, derived from the search score (a draw counts as half a win). Forced moves without search are `null`; older games have no `analysis` field.
+
 ## Quick Verification
 ```bash
 python -m unittest tests/test_all.py -v

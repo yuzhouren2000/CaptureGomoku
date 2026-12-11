@@ -521,10 +521,14 @@ def run_selfplay_bucket(
         total_nn_evals += sp.shape[0]
         return eval_fn(sp, gf, ph, lp)
 
+    def win_rate_from_q(q: float) -> int:
+        return int(np.clip((1.0 + q) * 500.0, 0.0, 1000.0) + 0.5)
+
     for rb, rw in zip(init_rb_list, init_rw_list):
         state = CaptureGomokuState(n, rb, rw)
         ep_samples = []
         ep_moves: List[int] = []
+        ep_analysis = []
         while not state.done and state.ply < max_plies:
             legal = state.legal_actions()
             if not legal:
@@ -533,6 +537,7 @@ def run_selfplay_bucket(
                 break
             if len(legal) == 1:
                 ep_moves.append(int(legal[0]))
+                ep_analysis.append(None)
                 state.step(legal[0])
                 continue
             is_full = float(rng.random()) < full_prob
@@ -551,6 +556,11 @@ def run_selfplay_bucket(
             )
             sp, gf = state.encode_features()
             ep_samples.append((sp, gf, pi, state.to_play, state.ply, state.last_place_idx, state.phase, root_q, 1 if is_full else 0))
+            candidates = sorted((ch for ch in tree.root.children if ch.visits > 0),
+                                key=lambda ch: (-ch.visits, ch.action))[:3]
+            ep_analysis.append((win_rate_from_q(root_q * state.to_play), [
+                (ch.action, ch.visits, win_rate_from_q(ch.value_sum / ch.visits)) for ch in candidates
+            ]) if tree.root.visits > 0 else None)
             ep_moves.append(int(action))
             state.step(action)
 
@@ -582,6 +592,7 @@ def run_selfplay_bucket(
         if len(sample_replays) < 4:
             rep = dict(gsum)
             rep["moves"] = ep_moves
+            rep["analysis"] = ep_analysis
             sample_replays.append(rep)
 
         ep_len = len(ep_samples)

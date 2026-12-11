@@ -612,7 +612,7 @@ def run_pipeline(
 
         # Write dashboard_data bundle
         komi_stats_path.write_text(json.dumps(komi_stats, indent=2, ensure_ascii=False), encoding="utf-8")
-        games_json_path.write_text(json.dumps(rolling_games, ensure_ascii=False), encoding="utf-8")
+        games_json_path.write_text(json.dumps(rolling_games, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
         (dash_dir / "metrics.json").write_text(json.dumps(all_metrics, ensure_ascii=False), encoding="utf-8")
         if not (dash_dir / "opening_komi.json").exists():
             komi_probe = evaluate_opening_komi(ema_model, device, num_sims=32 if active_stage == "smoke" else 96)

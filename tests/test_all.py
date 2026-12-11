@@ -471,6 +471,41 @@ class TestMCTSAndPipeline(unittest.TestCase):
             b = json.loads(budget_path.read_text(encoding="utf-8"))
             self.assertEqual(b["max_cu"], 0.0001)
 
+    def test_replay_search_analysis(self) -> None:
+        n = 7
+
+        def evaluate(sp, gf, ph, lp):
+            # A constant estimate of 80% from Black's perspective.
+            q = np.where(gf[:, 15] > 0.5, 0.6, -0.6).astype(np.float32)
+            return np.zeros((len(sp), n * n + NUM_LINE_ACTIONS), dtype=np.float32), q
+
+        result = run_selfplay_bucket(
+            n=n, init_rb_list=[15], init_rw_list=[15], eval_fn=evaluate,
+            num_concurrent=1, full_sims=12, fast_sims=8, parallel_leaves=1,
+            seed=19, max_plies=40,
+        )
+        game = result["sample_replays"][0]
+        self.assertEqual(len(game["analysis"]), len(game["moves"]))
+        self.assertNotIn("analysis", result["game_summaries"][0])
+        state = CaptureGomokuState(n, game["rb"], game["rw"])
+        for i, (move, entry) in enumerate(zip(game["moves"], game["analysis"])):
+            legal = state.legal_actions()
+            if len(legal) == 1:
+                self.assertIsNone(entry)
+            else:
+                black_rate, candidates = entry
+                self.assertTrue(0 <= black_rate <= 1000)
+                self.assertTrue(1 <= len(candidates) <= 3)
+                self.assertEqual(candidates, sorted(candidates, key=lambda c: (-c[1], c[0])))
+                for action, visits, rate in candidates:
+                    self.assertIn(action, legal)
+                    self.assertGreater(visits, 0)
+                    self.assertTrue(0 <= rate <= 1000)
+                    if i < 2:
+                        self.assertEqual(black_rate, 800)
+                        self.assertEqual(rate, 800 if state.to_play == BLACK else 200)
+            state.step(move)
+
     def test_end_to_end_smoke_cpu(self) -> None:
         model = CaptureGomokuNet("tiny").eval()
         eval_fn = make_batched_nn_eval(model, torch.device("cpu"), use_amp=False)
