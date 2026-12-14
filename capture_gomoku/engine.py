@@ -87,6 +87,7 @@ def make_async_nn_eval(
     device: torch.device,
     use_amp: bool = True,
     compile_mode: str = "none",
+    score_utility_weight: float = 0.15,
 ) -> Tuple[EvalFn, Optional[LaunchFn], Optional[FinishFn]]:
     """Create both synchronous `eval_fn` and non-blocking `(launch_fn, finish_fn)` for double-buffering."""
     infer_dtype, forward_fn, use_cg_mark, pad_batches = _build_infer_runner(
@@ -108,16 +109,10 @@ def make_async_nn_eval(
         ph_t = torch.from_numpy(np.ascontiguousarray(ph_np))
         lp_t = torch.from_numpy(np.ascontiguousarray(lp_np))
 
-        if device.type == "cuda":
-            sp_t = sp_t.pin_memory().to(device=device, dtype=infer_dtype, non_blocking=True)
-            gf_t = gf_t.pin_memory().to(device=device, dtype=infer_dtype, non_blocking=True)
-            ph_t = ph_t.pin_memory().to(device=device, dtype=torch.long, non_blocking=True)
-            lp_t = lp_t.pin_memory().to(device=device, dtype=torch.long, non_blocking=True)
-        else:
-            sp_t = sp_t.to(device=device, dtype=infer_dtype)
-            gf_t = gf_t.to(device=device, dtype=infer_dtype)
-            ph_t = ph_t.to(device=device, dtype=torch.long)
-            lp_t = lp_t.to(device=device, dtype=torch.long)
+        sp_t = sp_t.to(device=device, dtype=infer_dtype)
+        gf_t = gf_t.to(device=device, dtype=infer_dtype)
+        ph_t = ph_t.to(device=device, dtype=torch.long)
+        lp_t = lp_t.to(device=device, dtype=torch.long)
 
         if target_b > b:
             pad_n = target_b - b
@@ -131,7 +126,7 @@ def make_async_nn_eval(
         if use_cg_mark and hasattr(torch, "compiler") and hasattr(torch.compiler, "cudagraph_mark_step_begin"):
             torch.compiler.cudagraph_mark_step_begin()
 
-        logits, values = forward_fn(sp_in, gf_in, ph_in, lp_in)
+        logits, values = forward_fn(sp_in, gf_in, ph_in, lp_in, score_utility_weight=score_utility_weight)
         if use_cg_mark:
             logits = logits[:b].clone()
             values = values[:b].clone()
@@ -175,9 +170,16 @@ def make_batched_nn_eval(
     device: torch.device,
     use_amp: bool = True,
     compile_mode: str = "none",
+    score_utility_weight: float = 0.15,
 ) -> EvalFn:
     """Create a batched NN evaluation callable for C++/Python MCTS."""
-    eval_fn, _, _ = make_async_nn_eval(model, device, use_amp=use_amp, compile_mode=compile_mode)
+    eval_fn, _, _ = make_async_nn_eval(
+        model,
+        device,
+        use_amp=use_amp,
+        compile_mode=compile_mode,
+        score_utility_weight=score_utility_weight,
+    )
     return eval_fn
 
 
@@ -423,9 +425,34 @@ def search_move(
     temperature: float = 0.0,
     seed: int = 42,
 ) -> Tuple[int, float, np.ndarray]:
-    """Run MCTS on a single state (uses C++ when state is fresh or pure Python otherwise)."""
-    if HAS_CPP_ENGINE and state.ply == 0:
-        cg_state = _cpp.CppGame(state.n, state.init_reserve_black, state.init_reserve_white)
+    """Run MCTS on a single state (uses C++ for any state when compiled, pure Python otherwise)."""
+    if HAS_CPP_ENGINE:
+        if state.ply == 0:
+            cg_state = _cpp.CppGame(state.n, state.init_reserve_black, state.init_reserve_white)
+        else:
+            cg_state = _cpp.CppGame.from_state(
+                state.n,
+                state.init_reserve_black,
+                state.init_reserve_white,
+                state.board,
+                state.to_play,
+                state.phase,
+                state.reserve_black,
+                state.reserve_white,
+                state.on_board_black,
+                state.on_board_white,
+                state.empty_count,
+                state.last_place_idx,
+                int(state.candidate_lines_mask),
+                bool(state.is_bonus_move),
+                state.chain_length,
+                state.total_captures,
+                state.max_chain,
+                state.ply,
+                bool(state.done),
+                state.winner,
+                state.term_reason,
+            )
         return _cpp.run_single_mcts(
             cg_state,
             eval_fn,
@@ -625,7 +652,7 @@ def run_selfplay_bucket(
                     break
             fut_idx = i_s + 16
             fut_board = ep_samples[fut_idx][10] if fut_idx < ep_len else state.board
-            own_grid = (fut_board * int(to_play)).astype(np.int8)
+            own_grid = np.asarray(fut_board, dtype=np.int8).reshape(n, n) * np.int8(to_play)
 
             sp_list.append(sp)
             gf_list.append(gf)

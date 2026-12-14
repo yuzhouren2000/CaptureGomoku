@@ -926,6 +926,56 @@ PYBIND11_MODULE(_capture_gomoku_cpp, m) {
         .def_property_readonly("board", [](const GameState& s) {
             return std::vector<int>(s.board.begin(), s.board.end());
         })
+        .def_static("from_state", [](
+            int n,
+            int init_rb,
+            int init_rw,
+            const std::vector<int>& board,
+            int to_play,
+            int phase,
+            int reserve_black,
+            int reserve_white,
+            int on_board_black,
+            int on_board_white,
+            int empty_count,
+            int last_place_idx,
+            uint32_t candidate_lines_mask,
+            bool is_bonus_move,
+            int chain_length,
+            int total_captures,
+            int max_chain,
+            int ply,
+            bool done,
+            int winner,
+            int term_reason
+        ) {
+            GameState s(n, init_rb, init_rw);
+            if (static_cast<int>(board.size()) != n * n) {
+                throw std::invalid_argument("Invalid board length for CppGame.from_state");
+            }
+            s.board.resize(n * n);
+            for (int i = 0; i < n * n; ++i) {
+                s.board[i] = static_cast<int8_t>(board[i]);
+            }
+            s.to_play = to_play;
+            s.phase = phase;
+            s.reserve_black = reserve_black;
+            s.reserve_white = reserve_white;
+            s.on_board_black = on_board_black;
+            s.on_board_white = on_board_white;
+            s.empty_count = empty_count;
+            s.last_place_idx = last_place_idx;
+            s.candidate_lines_mask = candidate_lines_mask;
+            s.is_bonus_move = is_bonus_move;
+            s.chain_length = chain_length;
+            s.total_captures = total_captures;
+            s.max_chain = max_chain;
+            s.ply = ply;
+            s.done = done;
+            s.winner = winner;
+            s.term_reason = term_reason;
+            return s;
+        })
         .def("clone", [](const GameState& s) { return GameState(s); })
         .def("legal_actions", [](const GameState& s) {
             std::vector<int> out;

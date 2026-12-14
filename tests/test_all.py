@@ -650,6 +650,70 @@ class TestMCTSAndPipeline(unittest.TestCase):
         self.assertTrue(np.all(valid_opp < n * n))
         self.assertTrue(np.all(np.isin(res["ownership"], [-1, 0, 1])))
 
+    def test_python_fallback_selfplay_ownership_and_opp(self) -> None:
+        from unittest import mock
+        import capture_gomoku.engine as eng
+
+        n = 7
+
+        def uniform_eval(sp, gf, ph, lp):
+            b = len(sp)
+            return np.zeros((b, n * n + NUM_LINE_ACTIONS), dtype=np.float32), np.zeros((b,), dtype=np.float32)
+
+        with mock.patch.object(eng, "HAS_CPP_ENGINE", False):
+            res = eng.run_selfplay_bucket(
+                n=n, init_rb_list=[12], init_rw_list=[12], eval_fn=uniform_eval,
+                num_concurrent=1, full_sims=8, fast_sims=6, parallel_leaves=1,
+                seed=23, max_plies=20,
+            )
+        m = int(res["num_samples"])
+        self.assertGreater(m, 3)
+        self.assertEqual(res["ownership"].shape, (m, n, n))
+        self.assertEqual(res["ownership"].dtype, np.int8)
+        self.assertTrue(np.all(np.isin(res["ownership"], [-1, 0, 1])))
+        self.assertEqual(res["opp_move_idx"].shape, (m,))
+
+    def test_cpp_search_move_nonzero_ply(self) -> None:
+        from capture_gomoku.engine import search_move
+
+        st = CaptureGomokuState(7, 15, 15)
+        st.step(24)
+        st.step(25)
+        self.assertEqual(st.ply, 2)
+
+        def uniform_eval(sp, gf, ph, lp):
+            b = len(sp)
+            return np.zeros((b, 7 * 7 + NUM_LINE_ACTIONS), dtype=np.float32), np.zeros((b,), dtype=np.float32)
+
+        action, root_val, pi = search_move(st, uniform_eval, num_sims=16, parallel_leaves=4, seed=5)
+        self.assertIn(action, st.legal_actions())
+        self.assertTrue(-1.0 <= root_val <= 1.0)
+        self.assertAlmostEqual(float(pi.sum()), 1.0, places=4)
+
+    def test_replay_buffer_resume_no_double_count(self) -> None:
+        from capture_gomoku.train import ReplayBuffer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rdir = Path(tmp)
+            n = 7
+            m = 1_000
+            for idx in range(1, 5):
+                np.savez(
+                    rdir / f"iter_{idx:04d}_n07.npz",
+                    n=np.int32(n),
+                    spatial=np.zeros((m, 14, n, n), dtype=np.float16),
+                    global_feats=np.zeros((m, 24), dtype=np.float32),
+                    policies=np.zeros((m, n * n + NUM_LINE_ACTIONS), dtype=np.float16),
+                    values=np.zeros((m,), dtype=np.float32),
+                    aux_targets=np.zeros((m, 3), dtype=np.float32),
+                    last_place_idx=np.full((m,), -1, dtype=np.int32),
+                    phases=np.zeros((m,), dtype=np.int32),
+                    train_policy=np.ones((m,), dtype=np.uint8),
+                )
+            buf = ReplayBuffer(max_samples=100_000, min_window=2_000, initial_seen_samples=50_000)
+            buf.load_from_dir(rdir)
+            self.assertEqual(buf.total_seen_samples, 50_000)
+
     def test_end_to_end_smoke_cpu(self) -> None:
         model = CaptureGomokuNet("tiny").eval()
         eval_fn = make_batched_nn_eval(model, torch.device("cpu"), use_amp=False)

@@ -369,7 +369,7 @@ class CaptureGomokuNet(nn.Module):
 
         Args:
             spatial: (B, 14, H, W)
-            global_feats: (B, 22)
+            global_feats: (B, 24)
             board_mask: (B, 1, H, W) float {0, 1}, optional (defaults to all-1s)
             last_place_idx: (B,) long flat indices in [0, H*W), optional (-1 treated as 0)
         """
@@ -408,7 +408,7 @@ class CaptureGomokuNet(nn.Module):
         gv = torch.cat([pooled, g_emb], dim=1)  # (B, 4*C)
 
         value_logit = self.value_head(gv).squeeze(-1)  # (B,)
-        aux_pred = self.aux_head(gv)  # (B, 2)
+        aux_pred = self.aux_head(gv)  # (B, 3)
 
         # Line head: gather trunk feature at last_place_idx
         trunk_flat = trunk.reshape(b, self.cfg.channels, h * w)

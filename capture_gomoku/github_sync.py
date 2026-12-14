@@ -73,16 +73,23 @@ def upload_asset(
     asset_name: str,
     token: str,
 ) -> None:
-    """Replace and upload a binary asset onto a GitHub Release."""
+    """Replace and upload a binary asset onto a GitHub Release safely (upload-then-swap)."""
+    release_id = release["id"]
+    existing_ids = [
+        asset["id"]
+        for asset in release.get("assets", [])  # type: ignore[union-attr]
+        if asset.get("name") == asset_name
+    ]
+    tmp_name = f"{asset_name}.uploading"
     for asset in release.get("assets", []):  # type: ignore[union-attr]
-        if asset.get("name") == asset_name:
+        if asset.get("name") == tmp_name:
             del_url = f"https://api.github.com/repos/{repo}/releases/assets/{asset['id']}"
             _api_request(del_url, token, method="DELETE")
 
-    release_id = release["id"]
+    target_upload_name = tmp_name if existing_ids else asset_name
     upload_url = (
         f"https://uploads.github.com/repos/{repo}/releases/{release_id}/assets"
-        f"?name={urllib.parse.quote(asset_name)}"
+        f"?name={urllib.parse.quote(target_upload_name)}"
     )
     raw = file_path.read_bytes()
     status, body = _api_request(
@@ -95,6 +102,22 @@ def upload_asset(
     )
     if status not in (200, 201):
         raise RuntimeError(f"Upload asset {asset_name} failed ({status}): {body.decode('utf-8', 'ignore')}")
+
+    if existing_ids:
+        new_asset = json.loads(body.decode("utf-8"))
+        new_id = new_asset["id"]
+        for old_id in existing_ids:
+            del_url = f"https://api.github.com/repos/{repo}/releases/assets/{old_id}"
+            _api_request(del_url, token, method="DELETE")
+        patch_url = f"https://api.github.com/repos/{repo}/releases/assets/{new_id}"
+        p_status, p_body = _api_request(
+            patch_url,
+            token,
+            method="PATCH",
+            json_body={"name": asset_name},
+        )
+        if p_status not in (200, 201):
+            raise RuntimeError(f"Rename uploaded asset {asset_name} failed ({p_status}): {p_body.decode('utf-8', 'ignore')}")
 
 
 def download_asset(
@@ -177,7 +200,11 @@ def _push_log_file_to_branch(
         payload["sha"] = existing_sha
 
     put_url = f"https://api.github.com/repos/{repo}/contents/{urllib.parse.quote(repo_rel_path)}"
-    _api_request(put_url, token, method="PUT", json_body=payload)
+    status, body = _api_request(put_url, token, method="PUT", json_body=payload)
+    if status not in (200, 201):
+        raise RuntimeError(
+            f"Push {repo_rel_path} to {branch} failed ({status}): {body.decode('utf-8', 'ignore')}"
+        )
 
 
 def sync_upload_run(
@@ -291,6 +318,9 @@ def sync_restore_run(
     tar_path = run_dir / "replay_recent.tar.gz"
     if download_asset(repo, release, "replay_recent.tar.gz", tar_path, token):
         with tarfile.open(tar_path, "r:gz") as tf:
-            tf.extractall(replay_dir)
+            try:
+                tf.extractall(replay_dir, filter="data")
+            except TypeError:
+                tf.extractall(replay_dir)
         tar_path.unlink(missing_ok=True)
     return got_latest

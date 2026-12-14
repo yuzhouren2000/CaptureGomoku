@@ -47,6 +47,7 @@ class ReplayBuffer:
             files = files[-max_shards:]
 
         was_empty = (len(self.loaded_files) == 0)
+        restored_from_ckpt = was_empty and (self.total_seen_samples > 0)
         newly_loaded_shards = 0
         for fp in files:
             key = str(fp.resolve())
@@ -74,7 +75,8 @@ class ReplayBuffer:
                 }
                 self.records.append(rec)
                 self.total_samples += m
-                self.total_seen_samples += m
+                if not restored_from_ckpt:
+                    self.total_seen_samples += m
 
         if was_empty and newly_loaded_shards > 2:
             # Resuming from existing replay shards: do not evict 45% of restored history.
@@ -219,6 +221,7 @@ def train_steps(
     global_step: int = 0,
     seed: int = 42,
     grad_clip: float = 1.0,
+    scaler: Optional[torch.amp.GradScaler] = None,
 ) -> Tuple[Dict[str, float], int]:
     """Run `num_steps` gradient updates and update EMA weights."""
     model.train()
@@ -227,7 +230,8 @@ def train_steps(
     amp_enabled = device.type == "cuda"
     amp_dtype = get_optimal_amp_dtype(device)
     use_scaler = amp_enabled and (amp_dtype == torch.float16)
-    scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
+    if scaler is None:
+        scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
 
     t0 = time.perf_counter()
     tot_loss = 0.0

@@ -14,6 +14,7 @@ from typing import Dict, List, Optional
 
 import torch
 
+from .engine import get_optimal_amp_dtype
 from .eval import EVAL_CONFIGS, eval_vs_heuristic, eval_vs_model, evaluate_opening_komi
 from .github_sync import sync_restore_run, sync_upload_run
 from .model import CaptureGomokuNet
@@ -293,6 +294,9 @@ def run_pipeline(
     if compile_mode is None:
         compile_mode = "none"
 
+    use_scaler = (device.type == "cuda") and (get_optimal_amp_dtype(device) == torch.float16)
+    scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
+
     start_iter = 1
     global_step = 0
     restored_seen_samples = 0
@@ -301,12 +305,17 @@ def run_pipeline(
         model.load_state_dict(ckpt["model"])
         ema_model.load_state_dict(ckpt["ema_model"])
         optimizer.load_state_dict(ckpt["optimizer"])
+        if use_scaler and "scaler" in ckpt:
+            scaler.load_state_dict(ckpt["scaler"])
         start_iter = int(ckpt["iteration"]) + 1
         global_step = int(ckpt["global_step"])
         restored_seen_samples = int(ckpt.get("total_seen_samples", 0))
         print(f"Resumed from {latest_path} at iteration {start_iter} (global_step={global_step})")
-    else:
-        torch.save({"model": ema_model.state_dict(), "preset": preset, "iteration": 0}, best_path)
+    if not best_path.exists():
+        torch.save(
+            {"model": ema_model.state_dict(), "preset": preset, "iteration": max(0, start_iter - 1)},
+            best_path,
+        )
 
     best_model = CaptureGomokuNet(preset=preset).to(device)
     best_ckpt = torch.load(best_path, map_location=device, weights_only=False)
@@ -468,6 +477,7 @@ def run_pipeline(
             batch_size=int(cfg["batch_size"]),
             global_step=global_step,
             seed=seed + it,
+            scaler=scaler,
         )
 
         # Accumulate game analytics & rolling replays
@@ -605,6 +615,7 @@ def run_pipeline(
                 "model": model.state_dict(),
                 "ema_model": ema_model.state_dict(),
                 "optimizer": optimizer.state_dict(),
+                "scaler": scaler.state_dict(),
                 "total_seen_samples": buffer.total_seen_samples,
             },
             latest_path,
