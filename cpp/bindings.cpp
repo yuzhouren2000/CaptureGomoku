@@ -221,20 +221,23 @@ py::dict run_batched_selfplay(
         }
 
         int ep_len = static_cast<int>(sl.ep_samples.size());
+        float z_black = (winner == EMPTY) ? 0.0f : ((winner == BLACK) ? 1.0f : -1.0f);
+        std::vector<float> td_black(ep_len, z_black);
+        float g_next = z_black;
+        for (int idx = ep_len - 1; idx >= 0; --idx) {
+            const auto& s = sl.ep_samples[idx];
+            td_black[idx] = g_next;
+            float q_black = std::max(-1.0f, std::min(1.0f, s.root_q)) * static_cast<float>(s.to_play);
+            float lam = (s.train_policy != 0) ? 0.85f : 0.96f;
+            g_next = (1.0f - lam) * q_black + lam * g_next;
+        }
         for (int idx = 0; idx < ep_len; ++idx) {
             const auto& s = sl.ep_samples[idx];
             float val = (winner == EMPTY) ? 0.0f : ((winner == s.to_play) ? 1.0f : -1.0f);
             int diff = (s.to_play == BLACK) ? (b_tot - w_tot) : (w_tot - b_tot);
             float aux0 = static_cast<float>(diff) / 20.0f;
             float aux1 = std::log1p(static_cast<float>(std::max(0, total_plies_game - s.ply))) / 5.0f;
-
-            float short_q = val;
-            int ahead = idx + 10;
-            if (ahead < ep_len) {
-                const auto& fut = sl.ep_samples[ahead];
-                short_q = (fut.to_play == s.to_play) ? fut.root_q : -fut.root_q;
-            }
-            short_q = std::max(-1.0f, std::min(1.0f, short_q));
+            float short_q = std::max(-1.0f, std::min(1.0f, td_black[idx] * static_cast<float>(s.to_play)));
 
             ds.spatial.insert(ds.spatial.end(), s.spatial.begin(), s.spatial.end());
             ds.global_feats.insert(ds.global_feats.end(), s.global_feats.begin(), s.global_feats.end());

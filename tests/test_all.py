@@ -546,6 +546,65 @@ class TestMCTSAndPipeline(unittest.TestCase):
             self.assertGreaterEqual(rw, 24)
             self.assertLessEqual(rw, 51)
 
+    def test_score_utility_in_infer_mcts(self) -> None:
+        model = CaptureGomokuNet("tiny").eval()
+        with torch.no_grad():
+            for param in model.value_head.parameters():
+                param.zero_()
+            for param in model.aux_head.parameters():
+                param.zero_()
+            # Force aux_head output[0] (stone_diff / 20) to +0.75 (+15 stones)
+            model.aux_head[-1].bias[0] = 0.75
+
+        sp = torch.zeros((1, 14, 7, 7), dtype=torch.float32)
+        gf = torch.zeros((1, 24), dtype=torch.float32)
+        ph = torch.zeros((1,), dtype=torch.long)
+        lp = torch.full((1,), -1, dtype=torch.long)
+
+        _, v_pure = model.infer_mcts(sp, gf, ph, lp, score_utility_weight=0.0)
+        _, v_util = model.infer_mcts(sp, gf, ph, lp, score_utility_weight=0.15)
+        self.assertAlmostEqual(float(v_pure[0]), 0.0, places=5)
+        self.assertGreater(float(v_util[0]), 0.10)
+        self.assertLessEqual(float(v_util[0]), 1.0)
+
+        with torch.no_grad():
+            model.aux_head[-1].bias[0] = -0.75
+        _, v_neg = model.infer_mcts(sp, gf, ph, lp, score_utility_weight=0.15)
+        self.assertLess(float(v_neg[0]), -0.10)
+
+    def test_td_lambda_targets_in_selfplay(self) -> None:
+        n = 7
+
+        def constant_black_advantage(sp, gf, ph, lp):
+            q = np.where(gf[:, 15] > 0.5, 0.5, -0.5).astype(np.float32)
+            return np.zeros((len(sp), n * n + NUM_LINE_ACTIONS), dtype=np.float32), q
+
+        res = run_selfplay_bucket(
+            n=n, init_rb_list=[12], init_rw_list=[12], eval_fn=constant_black_advantage,
+            num_concurrent=1, full_sims=12, fast_sims=8, parallel_leaves=1,
+            seed=7, max_plies=40,
+        )
+        td_targets = res["aux_targets"][:, 2]
+        self.assertGreater(len(td_targets), 5)
+        self.assertTrue(np.all(td_targets >= -1.0) and np.all(td_targets <= 1.0))
+        # Early steps should reflect the positive future MCTS root_q signal rather than only terminal z
+        self.assertGreater(float(np.abs(td_targets[0] - res["values"][0])), 1e-4)
+
+    def test_board_size_sim_scaling_and_curriculum(self) -> None:
+        from capture_gomoku.pipeline import _stage_defaults
+        from capture_gomoku.selfplay import scale_sims_for_board_size
+
+        s7 = scale_sims_for_board_size(240, 7)
+        s11 = scale_sims_for_board_size(240, 11)
+        s15 = scale_sims_for_board_size(240, 15)
+        self.assertLess(s7, s11)
+        self.assertLess(s11, s15)
+        self.assertEqual(s11, 240)
+
+        self.assertEqual(_stage_defaults("stage1")["allowed_sizes"], [7, 9, 11])
+        self.assertEqual(_stage_defaults("stage2")["allowed_sizes"], [7, 9, 11, 13, 15])
+        self.assertEqual(_stage_defaults("stage3")["allowed_sizes"], [7, 8, 9, 10, 11, 12, 13, 14, 15])
+
     def test_end_to_end_smoke_cpu(self) -> None:
         model = CaptureGomokuNet("tiny").eval()
         eval_fn = make_batched_nn_eval(model, torch.device("cpu"), use_amp=False)

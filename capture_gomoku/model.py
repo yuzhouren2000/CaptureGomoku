@@ -425,8 +425,9 @@ class CaptureGomokuNet(nn.Module):
         phases: torch.Tensor,
         last_place_idx: torch.Tensor,
         board_mask: Optional[torch.Tensor] = None,
+        score_utility_weight: float = 0.15,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
-        """Return unified policy logits (B, H*W + 20) and values in [-1, 1] (B,)."""
+        """Return unified policy logits (B, H*W + 20) and utility values in [-1, 1] (B,)."""
         out = self.forward(spatial, global_feats, board_mask=board_mask, last_place_idx=last_place_idx)
         b = spatial.shape[0]
         hw = spatial.shape[2] * spatial.shape[3]
@@ -449,5 +450,12 @@ class CaptureGomokuNet(nn.Module):
         policy[:, :hw] = spatial_logits
         policy[:, hw:] = torch.where(is_line, out["line_logits"].float(), policy[:, hw:])
 
-        values = 2.0 * torch.sigmoid(out["value_logit"].float()) - 1.0
+        win_val = 2.0 * torch.sigmoid(out["value_logit"].float()) - 1.0
+        if score_utility_weight > 0.0:
+            # KataGo-style score utility: blend predicted stone-diff advantage (aux_pred[:, 0] == diff / 20)
+            # so MCTS prefers capturing and building reserve advantage even when win probability is near 50/50.
+            score_util = torch.tanh(out["aux_pred"][:, 0].float() / 0.75)
+            values = ((1.0 - score_utility_weight) * win_val + score_utility_weight * score_util).clamp(-1.0, 1.0)
+        else:
+            values = win_val
         return policy, values

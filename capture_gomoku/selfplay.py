@@ -146,6 +146,17 @@ def _select_balanced_sizes(
     return sample_groups[0]
 
 
+def scale_sims_for_board_size(
+    base_sims: int,
+    board_size: int,
+    ref_size: int = 11,
+    min_sims: int = 8,
+) -> int:
+    """Scale MCTS simulation budget with board size so larger boards get deeper search."""
+    scale = max(0.75, min(1.35, (float(board_size) / float(ref_size)) ** 0.75))
+    return max(int(min_sims), int(round(float(base_sims) * scale)))
+
+
 def sample_game_configs(
     num_games: int,
     seed: int = 0,
@@ -271,14 +282,16 @@ def generate_selfplay_iteration(
     for idx, (n, configs) in enumerate(sorted(buckets.items())):
         rb_list = [c[0] for c in configs]
         rw_list = [c[1] for c in configs]
+        bucket_full_sims = scale_sims_for_board_size(full_sims, n, min_sims=min(full_sims, 12))
+        bucket_fast_sims = scale_sims_for_board_size(fast_sims, n, min_sims=min(fast_sims, 8))
         res = run_selfplay_bucket(
             n=n,
             init_rb_list=rb_list,
             init_rw_list=rw_list,
             eval_fn=eval_fn,
             num_concurrent=num_concurrent,
-            full_sims=full_sims,
-            fast_sims=fast_sims,
+            full_sims=bucket_full_sims,
+            fast_sims=bucket_fast_sims,
             full_prob=full_prob,
             temp_moves=temp_moves,
             late_temp=late_temp,

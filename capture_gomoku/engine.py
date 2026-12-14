@@ -596,18 +596,21 @@ def run_selfplay_bucket(
             sample_replays.append(rep)
 
         ep_len = len(ep_samples)
+        z_black = 0.0 if winner == EMPTY else (1.0 if winner == BLACK else -1.0)
+        td_black = [z_black] * ep_len
+        g_next = z_black
+        for i_s in range(ep_len - 1, -1, -1):
+            _, _, _, s_to_play, _, _, _, s_rq, s_tp = ep_samples[i_s]
+            td_black[i_s] = g_next
+            q_black = max(-1.0, min(1.0, float(s_rq))) * float(s_to_play)
+            lam = 0.85 if s_tp != 0 else 0.96
+            g_next = (1.0 - lam) * q_black + lam * g_next
         for i_s, (sp, gf, pi, to_play, ply, lp, ph, rq, tp) in enumerate(ep_samples):
             val = 0.0 if winner == EMPTY else (1.0 if winner == to_play else -1.0)
             diff = (b_tot - w_tot) if to_play == BLACK else (w_tot - b_tot)
             aux0 = float(diff) / 20.0
             aux1 = math.log1p(max(0, t_plies - ply)) / 5.0
-            ahead = i_s + 10
-            if ahead < ep_len:
-                f_to_play, f_rq = ep_samples[ahead][3], ep_samples[ahead][7]
-                short_q = f_rq if f_to_play == to_play else -f_rq
-            else:
-                short_q = val
-            short_q = max(-1.0, min(1.0, float(short_q)))
+            short_q = max(-1.0, min(1.0, float(td_black[i_s] * float(to_play))))
 
             sp_list.append(sp)
             gf_list.append(gf)

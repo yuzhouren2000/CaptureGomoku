@@ -65,8 +65,8 @@ def _stage_defaults(stage: str) -> Dict[str, object]:
             "games_per_iter": 192,
             "sizes_per_iter": 2,
             "size_weights": STAGE1_WEIGHTS,
-            "full_sims": 160,
-            "fast_sims": 32,
+            "full_sims": 180,
+            "fast_sims": 36,
             "full_prob": 0.32,
             "num_concurrent": 96,
             "parallel_leaves": 4,
@@ -85,15 +85,15 @@ def _stage_defaults(stage: str) -> Dict[str, object]:
             "heur_sims": 32,
             "arena_games_per_cfg": 8,
             "arena_sims": 48,
-            "allowed_sizes": [7, 9, 11, 13, 15],
+            "allowed_sizes": [7, 9, 11],
         }
     if stage == "stage2":
         return {
             "games_per_iter": 192,
             "sizes_per_iter": 2,
-            "size_weights": STAGE23_WEIGHTS,
-            "full_sims": 240,
-            "fast_sims": 40,
+            "size_weights": STAGE1_WEIGHTS,
+            "full_sims": 260,
+            "fast_sims": 44,
             "full_prob": 0.32,
             "num_concurrent": 96,
             "parallel_leaves": 4,
@@ -112,7 +112,7 @@ def _stage_defaults(stage: str) -> Dict[str, object]:
             "heur_sims": 32,
             "arena_games_per_cfg": 8,
             "arena_sims": 48,
-            "allowed_sizes": [7, 8, 9, 10, 11, 12, 13, 14, 15],
+            "allowed_sizes": [7, 9, 11, 13, 15],
         }
     if stage == "stage3":
         return {
