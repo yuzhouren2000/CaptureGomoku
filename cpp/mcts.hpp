@@ -207,7 +207,13 @@ public:
         const MCTSNode& p = nodes[node_id];
         int parent_n = p.visits + p.virtual_loss;
         float sqrt_parent = std::sqrt(static_cast<float>(std::max(1, parent_n)));
-        float parent_q = (p.visits > 0) ? static_cast<float>(p.value_sum / p.visits) : 0.0f;
+        float parent_q = 0.0f;
+        if (p.visits > 0) {
+            parent_q = static_cast<float>(p.value_sum / p.visits);
+            if (p.parent >= 0 && p.to_play != nodes[p.parent].to_play) {
+                parent_q = -parent_q;
+            }
+        }
 
         float visited_policy_mass = 0.0f;
         for (int i = 0; i < p.num_children; ++i) {

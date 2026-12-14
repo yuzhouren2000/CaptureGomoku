@@ -80,29 +80,32 @@ class MaskedRMSNorm2d(nn.Module):
         self.eps = eps
 
     def forward(self, x: torch.Tensor, mask: Optional[torch.Tensor] = None) -> torch.Tensor:
-        rms = torch.rsqrt(x.pow(2).mean(dim=1, keepdim=True) + self.eps)
-        out = (x * rms) * self.weight
+        x_f = x.float()
+        rms = torch.rsqrt(x_f.pow(2).mean(dim=1, keepdim=True) + self.eps)
+        out = (x_f * rms).to(dtype=x.dtype) * self.weight
         return out * mask if mask is not None else out
 
 
 def masked_global_pool(x: torch.Tensor, mask: Optional[torch.Tensor] = None) -> torch.Tensor:
     """KataGo-style masked global pooling: [mean, scaled_mean, max] -> (B, 3*C)."""
+    x_f = x.float()
     if mask is None:
-        _, _, h, w = x.shape
-        mean = x.mean(dim=(2, 3))
+        _, _, h, w = x_f.shape
+        mean = x_f.mean(dim=(2, 3))
         scale = (math.sqrt(float(h * w)) - 14.0) / 10.0
         scaled_mean = mean * scale
-        max_val = x.amax(dim=(2, 3))
-        return torch.cat([mean, scaled_mean, max_val], dim=1)
+        max_val = x_f.amax(dim=(2, 3))
+        return torch.cat([mean, scaled_mean, max_val], dim=1).to(dtype=x.dtype)
 
-    area = mask.sum(dim=(2, 3), keepdim=False).clamp(min=1.0)
-    x_masked = x * mask
+    mask_f = mask.float()
+    area = mask_f.sum(dim=(2, 3), keepdim=False).clamp(min=1.0)
+    x_masked = x_f * mask_f
     mean = x_masked.sum(dim=(2, 3)) / area
     scale = (torch.sqrt(area) - 14.0) / 10.0
     scaled_mean = mean * scale
-    x_for_max = x_masked.masked_fill(mask < 0.5, -1e4)
+    x_for_max = x_masked.masked_fill(mask_f < 0.5, -1e4)
     max_val = x_for_max.amax(dim=(2, 3))
-    return torch.cat([mean, scaled_mean, max_val], dim=1)
+    return torch.cat([mean, scaled_mean, max_val], dim=1).to(dtype=x.dtype)
 
 
 class GlobalPoolBias(nn.Module):

@@ -714,6 +714,54 @@ class TestMCTSAndPipeline(unittest.TestCase):
             buf.load_from_dir(rdir)
             self.assertEqual(buf.total_seen_samples, 50_000)
 
+    def test_internal_node_fpu_sign_cpp_and_py(self) -> None:
+        from capture_gomoku.engine import PySearchTree, search_move
+
+        n = 7
+        center = 24
+        best_def = 25
+        action_size = n * n + NUM_LINE_ACTIONS
+
+        def eval_fn(sp, gf, ph, lp):
+            b = len(sp)
+            logits = np.full((b, action_size), -20.0, dtype=np.float32)
+            vals = np.zeros((b,), dtype=np.float32)
+            for i in range(b):
+                stones = int(np.round(sp[i, 0].sum() + sp[i, 1].sum()))
+                if stones == 0:
+                    logits[i, center] = 10.0
+                    vals[i] = 0.0
+                elif stones == 1:
+                    logits[i, best_def] = 10.0
+                    vals[i] = -0.8
+                else:
+                    opp_grid = sp[i, 1]
+                    r_d, c_d = divmod(best_def, n)
+                    vals[i] = 0.4 if opp_grid[r_d, c_d] > 0.5 else 0.9
+                    logits[i, 0] = 0.0
+            return logits, vals
+
+        st = CaptureGomokuState(n, 15, 15)
+        a_cpp, v_cpp, _ = search_move(st, eval_fn, num_sims=40, parallel_leaves=1, add_noise=False, seed=0)
+        self.assertEqual(a_cpp, center)
+        self.assertLess(v_cpp, 0.52, f"C++ root value inflated by FPU sign bug: {v_cpp}")
+
+        py_tree = PySearchTree(st, np.random.default_rng(0))
+        a_py, v_py, _ = py_tree.run(eval_fn, num_sims=40, add_noise=False, temperature=0.0)
+        self.assertEqual(a_py, center)
+        self.assertLess(v_py, 0.52, f"Python root value inflated by FPU sign bug: {v_py}")
+
+    def test_fp16_rmsnorm_and_global_pool_no_overflow(self) -> None:
+        from capture_gomoku.model import MaskedRMSNorm2d, masked_global_pool
+
+        norm = MaskedRMSNorm2d(16).half()
+        x = torch.full((2, 16, 15, 15), 500.0, dtype=torch.float16)
+        mask = torch.ones((2, 1, 15, 15), dtype=torch.float16)
+        y = norm(x, mask)
+        self.assertTrue(torch.isfinite(y).all())
+        p_out = masked_global_pool(x, mask)
+        self.assertTrue(torch.isfinite(p_out).all())
+
     def test_end_to_end_smoke_cpu(self) -> None:
         model = CaptureGomokuNet("tiny").eval()
         eval_fn = make_batched_nn_eval(model, torch.device("cpu"), use_amp=False)

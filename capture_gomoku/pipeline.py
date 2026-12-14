@@ -399,6 +399,8 @@ def run_pipeline(
         ),
         initial_seen_samples=restored_seen_samples,
     )
+    if start_iter > 1:
+        buffer.load_from_dir(replay_dir)
 
     for it in range(start_iter, max_iters + 1):
         if max_cu > 0 and float(budget["cu_used"]) >= float(max_cu):
@@ -673,15 +675,27 @@ def run_pipeline(
         budget_hit = (max_cu > 0) and (float(budget["cu_used"]) >= float(max_cu))
         should_sync = (it % max(1, sync_every) == 0) or (it == max_iters) or budget_hit
         if github_repo and gh_token and should_sync:
-            sync_upload_run(
-                github_repo,
-                run_name,
-                run_dir,
-                gh_token,
-                max_replay_shards=max_replay_shards,
-                dashboard_repo=dashboard_repo,
-            )
-            print(f"[Iter {it:03d}] Synced checkpoints, metrics & gh-pages dashboard ({github_repo} / run-{run_name})")
+            synced_ok = False
+            for attempt in range(1, 4):
+                try:
+                    sync_upload_run(
+                        github_repo,
+                        run_name,
+                        run_dir,
+                        gh_token,
+                        max_replay_shards=max_replay_shards,
+                        dashboard_repo=dashboard_repo,
+                    )
+                    synced_ok = True
+                    print(f"[Iter {it:03d}] Synced checkpoints, metrics & gh-pages dashboard ({github_repo} / run-{run_name})")
+                    break
+                except Exception as exc:
+                    wait_s = 5 * (3 ** (attempt - 1))
+                    print(f"[Iter {it:03d}] GitHub sync attempt {attempt}/3 failed: {exc}")
+                    if attempt < 3:
+                        time.sleep(wait_s)
+            if not synced_ok:
+                print(f"[Iter {it:03d}] WARNING: GitHub sync failed after 3 attempts; continuing training.")
 
         if budget_hit:
             print(f"[BUDGET] Reached hard cap {float(budget['cu_used']):.2f} / {max_cu:.2f} CU. Exiting cleanly.")

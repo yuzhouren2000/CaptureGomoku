@@ -39,7 +39,7 @@ def eval_vs_heuristic(
     seed: int = 123,
 ) -> Dict[str, object]:
     """Play paired games (NN as Black and White) against tactical HeuristicPlayer."""
-    eval_fn = make_batched_nn_eval(model, device, use_amp=True, score_utility_weight=0.0)
+    eval_fn = make_batched_nn_eval(model, device, use_amp=True)
     heur = HeuristicPlayer(seed=seed)
 
     nn_wins = 0
@@ -161,7 +161,7 @@ def evaluate_opening_komi(
     seed: int = 777,
 ) -> List[Dict[str, object]]:
     """Probe opening Black win probability & expected stone diff across symmetric/komi configs."""
-    eval_fn = make_batched_nn_eval(model, device, use_amp=True)
+    eval_fn = make_batched_nn_eval(model, device, use_amp=True, score_utility_weight=0.0)
     results: List[Dict[str, object]] = []
     for i, (n, rb, rw) in enumerate(configs):
         st = CaptureGomokuState(n, rb, rw)

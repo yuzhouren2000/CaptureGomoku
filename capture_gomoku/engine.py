@@ -240,7 +240,8 @@ def prune_policy_from_visits(
 
     sqrt_n = math.sqrt(root_n)
     q_best = float(q_vals[best_idx])
-    target_puct = q_best + c_puct * float(priors[best_idx]) * sqrt_n / (1.0 + float(visits[best_idx]))
+    eff_c_puct = c_puct * (1.0 + 0.35 * math.log((root_n + 196.0 + 1.0) / 196.0))
+    target_puct = q_best + eff_c_puct * float(priors[best_idx]) * sqrt_n / (1.0 + float(visits[best_idx]))
 
     weights = np.zeros(k, dtype=np.float32)
     weights[best_idx] = float(visits[best_idx])
@@ -252,7 +253,7 @@ def prune_policy_from_visits(
         n_forced_max = int(math.floor(math.sqrt(2.0 * float(priors[i]) * root_n)))
         n_target = int(visits[i])
         if q_c < target_puct:
-            denom = c_puct * float(priors[i]) * sqrt_n / max(1e-5, target_puct - q_c)
+            denom = eff_c_puct * float(priors[i]) * sqrt_n / max(1e-5, target_puct - q_c)
             n_target = int(math.ceil(denom - 1.0))
         min_keep = max(0, int(visits[i]) - n_forced_max)
         pruned = min(int(visits[i]), max(min_keep, n_target))
@@ -297,7 +298,11 @@ class PySearchTree:
 
     def _select_child(self, node: _PyNode, c_puct: float, fpu_reduction: float) -> _PyNode:
         sqrt_n = math.sqrt(max(1, node.visits))
-        parent_q = (node.value_sum / node.visits) if node.visits > 0 else 0.0
+        parent_q = 0.0
+        if node.visits > 0:
+            parent_q = node.value_sum / node.visits
+            if node.parent is not None and node.to_play != node.parent.to_play:
+                parent_q = -parent_q
         visited_mass = sum(ch.prior for ch in node.children if ch.visits > 0)
         fpu_val = parent_q - fpu_reduction * math.sqrt(max(0.0, visited_mass))
 

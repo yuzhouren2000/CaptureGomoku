@@ -97,7 +97,7 @@ class ReplayBuffer:
             raise RuntimeError("ReplayBuffer is empty")
 
         counts = np.array([int(r["values"].shape[0]) for r in self.records], dtype=np.float64)
-        weights = np.sqrt(np.maximum(1.0, counts))
+        weights = np.power(np.maximum(1.0, counts), 0.75)
         probs = weights / weights.sum()
         rec_indices = rng.choice(len(self.records), size=batch_size, p=probs)
 
@@ -286,7 +286,7 @@ def train_steps(
         policy_loss = (ce_sample * train_policy).sum() / pol_denom
 
         short_q_target = aux_targets[:, 2].clamp(-1.0, 1.0)
-        v_blended = 0.55 * values + 0.45 * short_q_target
+        v_blended = 0.80 * values + 0.20 * short_q_target
         v_target = 0.5 * (v_blended + 1.0)
         value_loss = F.binary_cross_entropy_with_logits(out["value_logit"].float(), v_target)
 
