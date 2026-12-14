@@ -72,18 +72,18 @@ def _stage_defaults(stage: str) -> Dict[str, object]:
             "parallel_leaves": 4,
             "temp_moves": 20,
             "late_temp": 0.15,
-            "train_steps": 140,
-            "target_sample_reuse": 0.95,
-            "min_train_steps": 60,
-            "max_train_steps": 220,
+            "train_steps": 240,
+            "target_sample_reuse": 2.5,
+            "min_train_steps": 100,
+            "max_train_steps": 420,
             "batch_size": 256,
-            "max_buffer_samples": 300_000,
-            "lr": 2e-4,
+            "max_buffer_samples": 180_000,
+            "lr": 2.5e-4,
             "eval_every": 5,
             "anchor_every": 10,
             "heur_games_per_cfg": 2,
             "heur_sims": 32,
-            "arena_games_per_cfg": 4,
+            "arena_games_per_cfg": 8,
             "arena_sims": 48,
             "allowed_sizes": [7, 9, 11, 13, 15],
         }
@@ -99,18 +99,18 @@ def _stage_defaults(stage: str) -> Dict[str, object]:
             "parallel_leaves": 4,
             "temp_moves": 16,
             "late_temp": 0.10,
-            "train_steps": 180,
-            "target_sample_reuse": 1.0,
-            "min_train_steps": 80,
-            "max_train_steps": 260,
+            "train_steps": 320,
+            "target_sample_reuse": 3.0,
+            "min_train_steps": 140,
+            "max_train_steps": 480,
             "batch_size": 256,
-            "max_buffer_samples": 400_000,
-            "lr": 1.5e-4,
+            "max_buffer_samples": 240_000,
+            "lr": 1.8e-4,
             "eval_every": 5,
             "anchor_every": 15,
             "heur_games_per_cfg": 2,
             "heur_sims": 32,
-            "arena_games_per_cfg": 4,
+            "arena_games_per_cfg": 8,
             "arena_sims": 48,
             "allowed_sizes": [7, 8, 9, 10, 11, 12, 13, 14, 15],
         }
@@ -126,18 +126,18 @@ def _stage_defaults(stage: str) -> Dict[str, object]:
             "parallel_leaves": 4,
             "temp_moves": 12,
             "late_temp": 0.08,
-            "train_steps": 200,
-            "target_sample_reuse": 1.0,
-            "min_train_steps": 80,
-            "max_train_steps": 260,
+            "train_steps": 360,
+            "target_sample_reuse": 3.0,
+            "min_train_steps": 140,
+            "max_train_steps": 520,
             "batch_size": 256,
-            "max_buffer_samples": 500_000,
-            "lr": 6e-5,
+            "max_buffer_samples": 280_000,
+            "lr": 1.0e-4,
             "eval_every": 5,
             "anchor_every": 15,
             "heur_games_per_cfg": 2,
             "heur_sims": 48,
-            "arena_games_per_cfg": 4,
+            "arena_games_per_cfg": 8,
             "arena_sims": 64,
             "allowed_sizes": [7, 8, 9, 10, 11, 12, 13, 14, 15],
         }
@@ -295,6 +295,7 @@ def run_pipeline(
 
     start_iter = 1
     global_step = 0
+    restored_seen_samples = 0
     if latest_path.exists():
         ckpt = torch.load(latest_path, map_location=device, weights_only=False)
         model.load_state_dict(ckpt["model"])
@@ -302,6 +303,7 @@ def run_pipeline(
         optimizer.load_state_dict(ckpt["optimizer"])
         start_iter = int(ckpt["iteration"]) + 1
         global_step = int(ckpt["global_step"])
+        restored_seen_samples = int(ckpt.get("total_seen_samples", 0))
         print(f"Resumed from {latest_path} at iteration {start_iter} (global_step={global_step})")
     else:
         torch.save({"model": ema_model.state_dict(), "preset": preset, "iteration": 0}, best_path)
@@ -385,7 +387,8 @@ def run_pipeline(
                     float(budget.get("start_cu", 0.0)),
                 )
             )["max_buffer_samples"]
-        )
+        ),
+        initial_seen_samples=restored_seen_samples,
     )
 
     for it in range(start_iter, max_iters + 1):
@@ -567,7 +570,7 @@ def run_pipeline(
             record["elo_estimate"] = round(est_elo, 1)
 
             if (
-                (it - int(cur_anchor["iteration"]) >= int(cfg["anchor_every"]))
+                (bool(record.get("promoted_best")) and (it - int(cur_anchor["iteration"]) >= int(cfg["anchor_every"])))
                 or (int(cur_anchor["iteration"]) == 0 and it >= 5 and anc_score >= 0.95)
             ):
                 new_a_file = f"anchor_iter_{it:04d}.pt"
@@ -602,6 +605,7 @@ def run_pipeline(
                 "model": model.state_dict(),
                 "ema_model": ema_model.state_dict(),
                 "optimizer": optimizer.state_dict(),
+                "total_seen_samples": buffer.total_seen_samples,
             },
             latest_path,
         )

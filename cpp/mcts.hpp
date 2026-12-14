@@ -225,7 +225,7 @@ public:
                 int cid = p.child_start + i;
                 const MCTSNode& ch = nodes[cid];
                 int n_eff = ch.visits + ch.virtual_loss;
-                if (n_eff > 0) {
+                if (ch.visits > 0) {
                     float n_forced = std::sqrt(2.0f * ch.prior * static_cast<float>(p.visits));
                     float deficit = n_forced - static_cast<float>(n_eff);
                     if (deficit > best_forced_deficit) {
@@ -468,6 +468,58 @@ public:
         }
         if (sum <= 0.0) {
             return nodes[root.child_start].action_from_parent;
+        }
+        std::discrete_distribution<int> dist(probs.begin(), probs.end());
+        return nodes[root.child_start + dist(rng)].action_from_parent;
+    }
+
+    int pick_action_from_policy(const std::vector<float>& pi, float temperature, std::mt19937_64& rng) const {
+        const MCTSNode& root = nodes[0];
+        if (root.num_children == 0) return -1;
+        if (root.num_children == 1) return nodes[root.child_start].action_from_parent;
+
+        if (temperature <= 1e-3f) {
+            int best_a = nodes[root.child_start].action_from_parent;
+            float best_p = -1.0f;
+            int best_v = -1;
+            for (int i = 0; i < root.num_children; ++i) {
+                const MCTSNode& ch = nodes[root.child_start + i];
+                int a = ch.action_from_parent;
+                float p = (a >= 0 && a < static_cast<int>(pi.size())) ? pi[a] : 0.0f;
+                if (p > best_p || (p == best_p && ch.visits > best_v)) {
+                    best_p = p;
+                    best_v = ch.visits;
+                    best_a = a;
+                }
+            }
+            return best_a;
+        }
+
+        double max_w = 0.0;
+        for (int i = 0; i < root.num_children; ++i) {
+            int a = nodes[root.child_start + i].action_from_parent;
+            if (a >= 0 && a < static_cast<int>(pi.size()) && pi[a] > 0.0f) {
+                max_w = std::max(max_w, static_cast<double>(pi[a]));
+            }
+        }
+        if (max_w <= 0.0) {
+            return pick_action(temperature, rng);
+        }
+
+        double inv_temp = 1.0 / static_cast<double>(temperature);
+        std::vector<double> probs(root.num_children, 0.0);
+        double sum = 0.0;
+        for (int i = 0; i < root.num_children; ++i) {
+            int a = nodes[root.child_start + i].action_from_parent;
+            double w = (a >= 0 && a < static_cast<int>(pi.size()) && pi[a] > 0.0f)
+                ? static_cast<double>(pi[a])
+                : 0.0;
+            double p = (w > 0.0) ? std::pow(w / max_w, inv_temp) : 0.0;
+            probs[i] = p;
+            sum += p;
+        }
+        if (sum <= 0.0) {
+            return pick_action(temperature, rng);
         }
         std::discrete_distribution<int> dist(probs.begin(), probs.end());
         return nodes[root.child_start + dist(rng)].action_from_parent;

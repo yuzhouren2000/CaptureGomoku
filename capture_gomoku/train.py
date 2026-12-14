@@ -26,13 +26,18 @@ from .game_py import (
 class ReplayBuffer:
     """Incremental dynamic-window buffer over .npz shards supporting mixed board sizes."""
 
-    def __init__(self, max_samples: int = 350_000, min_window: int = 40_000) -> None:
+    def __init__(
+        self,
+        max_samples: int = 350_000,
+        min_window: int = 40_000,
+        initial_seen_samples: int = 0,
+    ) -> None:
         self.max_samples = int(max_samples)
         self.min_window = int(min_window)
         self.records: List[Dict[str, np.ndarray]] = []
         self.loaded_files: Set[str] = set()
         self.total_samples = 0
-        self.total_seen_samples = 0
+        self.total_seen_samples = max(0, int(initial_seen_samples))
 
     def load_from_dir(self, replay_dir: Path, max_shards: int = 400) -> int:
         if not replay_dir.exists():
@@ -41,10 +46,13 @@ class ReplayBuffer:
         if max_shards > 0 and len(files) > max_shards:
             files = files[-max_shards:]
 
+        was_empty = (len(self.loaded_files) == 0)
+        newly_loaded_shards = 0
         for fp in files:
             key = str(fp.resolve())
             if key in self.loaded_files:
                 continue
+            newly_loaded_shards += 1
             with np.load(fp) as data:
                 n = int(data["n"])
                 m = int(data["values"].shape[0])
@@ -66,6 +74,9 @@ class ReplayBuffer:
                 self.total_samples += m
                 self.total_seen_samples += m
 
+        if was_empty and newly_loaded_shards > 2:
+            # Resuming from existing replay shards: do not evict 45% of restored history.
+            self.total_seen_samples = max(self.total_seen_samples, self.total_samples * 2)
         effective_cap = min(self.max_samples, max(self.min_window, int(self.total_seen_samples * 0.55)))
         while self.total_samples > effective_cap and len(self.records) > 1:
             removed = self.records.pop(0)
@@ -82,7 +93,8 @@ class ReplayBuffer:
             raise RuntimeError("ReplayBuffer is empty")
 
         counts = np.array([int(r["values"].shape[0]) for r in self.records], dtype=np.float64)
-        probs = counts / counts.sum()
+        weights = np.sqrt(np.maximum(1.0, counts))
+        probs = weights / weights.sum()
         rec_indices = rng.choice(len(self.records), size=batch_size, p=probs)
 
         chosen_n = [int(self.records[ri]["n"]) for ri in rec_indices]
@@ -161,7 +173,7 @@ class ReplayBuffer:
         }
 
 
-def update_ema(ema_model: nn.Module, model: nn.Module, step: int, max_decay: float = 0.995) -> None:
+def update_ema(ema_model: nn.Module, model: nn.Module, step: int, max_decay: float = 0.99) -> None:
     decay = min(max_decay, (1.0 + step) / (10.0 + step))
     with torch.no_grad():
         for ema_p, p in zip(ema_model.parameters(), model.parameters()):
@@ -238,16 +250,18 @@ def train_steps(
         pol_denom = train_policy.sum().clamp(min=1.0)
         policy_loss = (ce_sample * train_policy).sum() / pol_denom
 
-        v_target = 0.5 * (values + 1.0)
+        short_q_target = aux_targets[:, 2].clamp(-1.0, 1.0)
+        v_blended = 0.80 * values + 0.20 * short_q_target
+        v_target = 0.5 * (v_blended + 1.0)
         value_loss = F.binary_cross_entropy_with_logits(out["value_logit"].float(), v_target)
 
         aux_pred = out["aux_pred"].float()
         aux_diff_loss = F.smooth_l1_loss(aux_pred[:, 0], aux_targets[:, 0])
         aux_ply_loss = F.smooth_l1_loss(aux_pred[:, 1], aux_targets[:, 1])
-        aux_short_q_loss = F.mse_loss(torch.tanh(aux_pred[:, 2]), aux_targets[:, 2])
-        aux_loss = 0.15 * aux_diff_loss + 0.05 * aux_ply_loss + 0.25 * aux_short_q_loss
+        aux_short_q_loss = F.mse_loss(torch.tanh(aux_pred[:, 2]), short_q_target)
+        aux_loss = 0.50 * aux_diff_loss + 0.20 * aux_ply_loss + 0.80 * aux_short_q_loss
 
-        loss = policy_loss + 0.65 * value_loss + aux_loss
+        loss = policy_loss + 0.75 * value_loss + aux_loss
 
         if use_scaler:
             scaler.scale(loss).backward()

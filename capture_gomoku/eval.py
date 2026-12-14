@@ -52,7 +52,7 @@ def eval_vs_heuristic(
         for g in range(games_per_config):
             nn_is_black = (g % 2 == 0)
             st = CaptureGomokuState(n, rb, rw)
-            while not st.done and st.ply < 500:
+            while not st.done and st.ply < 600:
                 legal = st.legal_actions()
                 if not legal:
                     st.done = True

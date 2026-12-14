@@ -183,26 +183,30 @@ def sample_game_configs(
 
     for s in chosen_sizes:
         n = int(s)
+        lo_r = max(min_reserve, int(round(1.6 * n)))
+        hi_r = min(max_reserve, int(round(3.4 * n)))
+        if lo_r > hi_r:
+            lo_r, hi_r = min_reserve, max_reserve
         u = float(rng.random())
         if u < 0.75:
-            r = int(rng.integers(min_reserve, max_reserve + 1))
+            r = int(rng.integers(lo_r, hi_r + 1))
             rb, rw = r, r
         elif u < 0.95:
-            base = int(rng.integers(min_reserve, max_reserve + 1))
+            base = int(rng.integers(lo_r, hi_r + 1))
             delta = int(rng.integers(1, 9))
             if rng.random() < 0.5:
                 rb = base
-                rw = max(min_reserve, min(max_reserve, base + (delta if rng.random() < 0.5 else -delta)))
+                rw = max(lo_r, min(hi_r, base + (delta if rng.random() < 0.5 else -delta)))
                 if rb == rw:
-                    rw = min(max_reserve, rb + 1) if rb < max_reserve else rb - 1
+                    rw = min(hi_r, rb + 1) if rb < hi_r else rb - 1
             else:
                 rw = base
-                rb = max(min_reserve, min(max_reserve, base + (delta if rng.random() < 0.5 else -delta)))
+                rb = max(lo_r, min(hi_r, base + (delta if rng.random() < 0.5 else -delta)))
                 if rb == rw:
-                    rb = min(max_reserve, rw + 1) if rw < max_reserve else rw - 1
+                    rb = min(hi_r, rw + 1) if rw < hi_r else rw - 1
         else:
-            rb = int(rng.integers(min_reserve, max_reserve + 1))
-            rw = int(rng.integers(min_reserve, max_reserve + 1))
+            rb = int(rng.integers(lo_r, hi_r + 1))
+            rw = int(rng.integers(lo_r, hi_r + 1))
         buckets[n].append((rb, rw))
 
     return dict(buckets)

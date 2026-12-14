@@ -426,10 +426,11 @@ py::dict run_batched_selfplay(
                     ? static_cast<float>(sl.tree.nodes[0].value_sum / sl.tree.nodes[0].visits)
                     : 0.0f;
                 rec.train_policy = sl.is_full_search ? 1 : 0;
-                sl.ep_samples.push_back(std::move(rec));
-
                 float temp = (sl.state.ply < temp_moves) ? 1.0f : late_temp;
-                int action = sl.tree.pick_action(temp, rng);
+                int action = (sl.is_full_search && use_forced_playouts)
+                    ? sl.tree.pick_action_from_policy(rec.policy, temp, rng)
+                    : sl.tree.pick_action(temp, rng);
+                sl.ep_samples.push_back(std::move(rec));
                 MoveAnalysis analysis;
                 const MCTSNode& root = sl.tree.nodes[0];
                 if (root.visits > 0) {

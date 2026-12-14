@@ -506,6 +506,46 @@ class TestMCTSAndPipeline(unittest.TestCase):
                         self.assertEqual(rate, 800 if state.to_play == BLACK else 200)
             state.step(move)
 
+
+    def test_replay_buffer_resume_preserves_shards(self) -> None:
+        from capture_gomoku.train import ReplayBuffer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rdir = Path(tmp)
+            n = 7
+            m = 10_000
+            for idx in range(1, 7):
+                np.savez(
+                    rdir / f"iter_{idx:04d}_n07.npz",
+                    n=np.int32(n),
+                    spatial=np.zeros((m, 14, n, n), dtype=np.float16),
+                    global_feats=np.zeros((m, 24), dtype=np.float32),
+                    policies=np.zeros((m, n * n + NUM_LINE_ACTIONS), dtype=np.float16),
+                    values=np.zeros((m,), dtype=np.float32),
+                    aux_targets=np.zeros((m, 3), dtype=np.float32),
+                    last_place_idx=np.full((m,), -1, dtype=np.int32),
+                    phases=np.zeros((m,), dtype=np.int32),
+                    train_policy=np.ones((m,), dtype=np.uint8),
+                )
+            buf = ReplayBuffer(max_samples=100_000, min_window=40_000)
+            loaded = buf.load_from_dir(rdir)
+            self.assertEqual(loaded, 60_000)
+
+    def test_reserve_bounds_scale_with_board_size(self) -> None:
+        buckets_7 = sample_game_configs(num_games=50, seed=1, allowed_sizes=[7])
+        for rb, rw in buckets_7[7]:
+            self.assertGreaterEqual(rb, 11)
+            self.assertLessEqual(rb, 24)
+            self.assertGreaterEqual(rw, 11)
+            self.assertLessEqual(rw, 24)
+
+        buckets_15 = sample_game_configs(num_games=50, seed=2, allowed_sizes=[15])
+        for rb, rw in buckets_15[15]:
+            self.assertGreaterEqual(rb, 24)
+            self.assertLessEqual(rb, 51)
+            self.assertGreaterEqual(rw, 24)
+            self.assertLessEqual(rw, 51)
+
     def test_end_to_end_smoke_cpu(self) -> None:
         model = CaptureGomokuNet("tiny").eval()
         eval_fn = make_batched_nn_eval(model, torch.device("cpu"), use_amp=False)
