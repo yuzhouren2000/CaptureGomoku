@@ -208,13 +208,13 @@ def sample_game_configs(
             if rng.random() < 0.5:
                 rb = base
                 rw = max(lo_r, min(hi_r, base + (delta if rng.random() < 0.5 else -delta)))
-                if rb == rw:
-                    rw = min(hi_r, rb + 1) if rb < hi_r else rb - 1
+                if rb == rw and lo_r < hi_r:
+                    rw = min(hi_r, rb + 1) if rb < hi_r else max(lo_r, rb - 1)
             else:
                 rw = base
                 rb = max(lo_r, min(hi_r, base + (delta if rng.random() < 0.5 else -delta)))
-                if rb == rw:
-                    rb = min(hi_r, rw + 1) if rw < hi_r else rw - 1
+                if rb == rw and lo_r < hi_r:
+                    rb = min(hi_r, rw + 1) if rw < hi_r else max(lo_r, rw - 1)
         else:
             rb = int(rng.integers(lo_r, hi_r + 1))
             rw = int(rng.integers(lo_r, hi_r + 1))

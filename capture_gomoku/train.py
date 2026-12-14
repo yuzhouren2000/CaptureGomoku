@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 from pathlib import Path
-from typing import Dict, List, Set, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 import numpy as np
 import torch
 import torch.nn as nn
@@ -38,6 +38,7 @@ class ReplayBuffer:
         self.loaded_files: Set[str] = set()
         self.total_samples = 0
         self.total_seen_samples = max(0, int(initial_seen_samples))
+        self._initial_restore_done = (self.total_seen_samples == 0)
 
     def load_from_dir(self, replay_dir: Path, max_shards: int = 400) -> int:
         if not replay_dir.exists():
@@ -47,7 +48,8 @@ class ReplayBuffer:
             files = files[-max_shards:]
 
         was_empty = (len(self.loaded_files) == 0)
-        restored_from_ckpt = was_empty and (self.total_seen_samples > 0)
+        restored_from_ckpt = not self._initial_restore_done
+        self._initial_restore_done = True
         newly_loaded_shards = 0
         for fp in files:
             key = str(fp.resolve())
@@ -96,10 +98,24 @@ class ReplayBuffer:
         if not self.records:
             raise RuntimeError("ReplayBuffer is empty")
 
-        counts = np.array([int(r["values"].shape[0]) for r in self.records], dtype=np.float64)
-        weights = np.power(np.maximum(1.0, counts), 0.75)
-        probs = weights / weights.sum()
-        rec_indices = rng.choice(len(self.records), size=batch_size, p=probs)
+        # Group shards by board size and pick one size per batch to avoid padding 7x7/9x9 to 15x15
+        by_size: Dict[int, List[int]] = {}
+        for idx_r, r in enumerate(self.records):
+            by_size.setdefault(int(r["n"]), []).append(idx_r)
+        size_keys = sorted(by_size.keys())
+        size_weights = np.array(
+            [
+                sum(float(max(1, int(self.records[ri]["values"].shape[0]))) ** 0.75 for ri in by_size[sz])
+                for sz in size_keys
+            ],
+            dtype=np.float64,
+        )
+        size_probs = size_weights / size_weights.sum()
+        chosen_size = int(rng.choice(size_keys, p=size_probs))
+        cand_indices = by_size[chosen_size]
+        cand_counts = np.array([int(self.records[ri]["values"].shape[0]) for ri in cand_indices], dtype=np.float64)
+        cand_probs = cand_counts / cand_counts.sum()
+        rec_indices = rng.choice(cand_indices, size=batch_size, p=cand_probs)
 
         chosen_n = [int(self.records[ri]["n"]) for ri in rec_indices]
         max_n = max(chosen_n)
@@ -286,8 +302,9 @@ def train_steps(
         policy_loss = (ce_sample * train_policy).sum() / pol_denom
 
         short_q_target = aux_targets[:, 2].clamp(-1.0, 1.0)
-        v_blended = 0.80 * values + 0.20 * short_q_target
-        v_target = 0.5 * (v_blended + 1.0)
+        # Keep value_logit strictly calibrated on pure game outcome z (no score_utility bias);
+        # dense TD(lambda) root_q supervision is carried by aux_short_q_loss below.
+        v_target = 0.5 * (values + 1.0)
         value_loss = F.binary_cross_entropy_with_logits(out["value_logit"].float(), v_target)
 
         aux_pred = out["aux_pred"].float()

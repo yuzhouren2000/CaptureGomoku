@@ -284,12 +284,18 @@ def run_pipeline(
     ema_model = copy.deepcopy(model).to(device)
     ema_model.eval()
     init_lr = lr if lr is not None else float(_stage_defaults(resolve_active_stage(mode, 1))["lr"])
+    decay_params = [p for n, p in model.named_parameters() if p.requires_grad and p.ndim >= 2 and "norm" not in n.lower()]
+    no_decay_params = [p for n, p in model.named_parameters() if p.requires_grad and not (p.ndim >= 2 and "norm" not in n.lower())]
+    param_groups = [
+        {"params": decay_params, "weight_decay": weight_decay},
+        {"params": no_decay_params, "weight_decay": 0.0},
+    ]
     try:
         optimizer = torch.optim.AdamW(
-            model.parameters(), lr=init_lr, weight_decay=weight_decay, fused=(device.type == "cuda")
+            param_groups, lr=init_lr, fused=(device.type == "cuda")
         )
     except TypeError:
-        optimizer = torch.optim.AdamW(model.parameters(), lr=init_lr, weight_decay=weight_decay)
+        optimizer = torch.optim.AdamW(param_groups, lr=init_lr)
 
     if compile_mode is None:
         compile_mode = "none"
@@ -536,7 +542,11 @@ def run_pipeline(
 
         do_eval = (it % int(cfg["eval_every"]) == 0) or (it == max_iters) or (it <= 2 and active_stage != "smoke")
         if do_eval:
-            eval_cfgs = EVAL_CONFIGS if active_stage != "smoke" else [(7, 15, 15), (9, 20, 20), (11, 25, 25)]
+            if active_stage == "smoke":
+                eval_cfgs = [(7, 15, 15), (9, 20, 20), (11, 25, 25)]
+            else:
+                stage_allowed = set(int(x) for x in cfg["allowed_sizes"])  # type: ignore[arg-type]
+                eval_cfgs = [c for c in EVAL_CONFIGS if c[0] in stage_allowed] or EVAL_CONFIGS
             h_res = eval_vs_heuristic(
                 ema_model,
                 device,

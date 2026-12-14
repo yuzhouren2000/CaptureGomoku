@@ -605,29 +605,75 @@ class TestMCTSAndPipeline(unittest.TestCase):
         self.assertEqual(_stage_defaults("stage2")["allowed_sizes"], [7, 9, 11, 13, 15])
         self.assertEqual(_stage_defaults("stage3")["allowed_sizes"], [7, 8, 9, 10, 11, 12, 13, 14, 15])
 
-    def test_dynamic_score_utility_lead_awareness(self) -> None:
+    def test_static_score_utility_never_penalizes_captures(self) -> None:
         model = CaptureGomokuNet("tiny").eval()
         with torch.no_grad():
             for param in model.value_head.parameters():
                 param.zero_()
             for param in model.aux_head.parameters():
                 param.zero_()
-            # Predict +10 final stone diff (0.50 on /20 scale)
             model.aux_head[-1].bias[0] = 0.50
 
         sp = torch.zeros((1, 14, 7, 7), dtype=torch.float32)
         ph = torch.zeros((1,), dtype=torch.long)
         lp = torch.full((1,), -1, dtype=torch.long)
 
-        # Case A: currently tied (gf[6] = 0) -> gaining +10 stones is strongly positive
         gf_even = torch.zeros((1, 24), dtype=torch.float32)
-        _, v_gain = model.infer_mcts(sp, gf_even, ph, lp, score_utility_weight=0.15)
+        _, v_even = model.infer_mcts(sp, gf_even, ph, lp, score_utility_weight=0.15)
 
-        # Case B: currently ahead by +20 stones (gf[6] = 20/60) -> dropping to +10 is penalized vs Case A
-        gf_ahead = torch.zeros((1, 24), dtype=torch.float32)
-        gf_ahead[0, 6] = 20.0 / 60.0
-        _, v_slip = model.infer_mcts(sp, gf_ahead, ph, lp, score_utility_weight=0.15)
-        self.assertGreater(float(v_gain[0]), float(v_slip[0]))
+        # Increasing current stone diff (after capturing) at fixed pred_score must NOT reduce utility
+        gf_captured = torch.zeros((1, 24), dtype=torch.float32)
+        gf_captured[0, 6] = 10.0 / 60.0
+        _, v_cap = model.infer_mcts(sp, gf_captured, ph, lp, score_utility_weight=0.15)
+        self.assertAlmostEqual(float(v_even[0]), float(v_cap[0]), places=5)
+
+    def test_search_move_preserves_custom_ply0_state(self) -> None:
+        from capture_gomoku.engine import search_move
+
+        st = CaptureGomokuState(7, 15, 15)
+        st.board[24] = BLACK
+        st.on_board_black = 1
+        st.empty_count = 48
+        st.reserve_black = 14
+        st.to_play = WHITE
+        self.assertEqual(st.ply, 0)
+
+        def uniform_eval(sp, gf, ph, lp):
+            b = len(sp)
+            return np.zeros((b, 7 * 7 + NUM_LINE_ACTIONS), dtype=np.float32), np.zeros((b,), dtype=np.float32)
+
+        action, _, _ = search_move(st, uniform_eval, num_sims=12, parallel_leaves=1, seed=3)
+        self.assertNotEqual(action, 24)
+        self.assertIn(action, st.legal_actions())
+
+    def test_single_size_batch_no_padding_waste(self) -> None:
+        from capture_gomoku.train import ReplayBuffer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rdir = Path(tmp)
+            for idx, n in enumerate((7, 15), start=1):
+                m = 64
+                np.savez(
+                    rdir / f"iter_{idx:04d}_n{n:02d}.npz",
+                    n=np.int32(n),
+                    spatial=np.zeros((m, 14, n, n), dtype=np.float16),
+                    global_feats=np.zeros((m, 24), dtype=np.float32),
+                    policies=np.zeros((m, n * n + NUM_LINE_ACTIONS), dtype=np.float16),
+                    values=np.zeros((m,), dtype=np.float32),
+                    aux_targets=np.zeros((m, 3), dtype=np.float32),
+                    last_place_idx=np.full((m,), -1, dtype=np.int32),
+                    phases=np.zeros((m,), dtype=np.int32),
+                    train_policy=np.ones((m,), dtype=np.uint8),
+                )
+            buf = ReplayBuffer(max_samples=10_000, min_window=1_000)
+            buf.load_from_dir(rdir)
+            rng = np.random.default_rng(0)
+            seen_sizes = set()
+            for _ in range(12):
+                batch = buf.sample_batch(batch_size=32, rng=rng, augment_d4=False)
+                self.assertEqual(float(batch["board_mask"].min()), 1.0)
+                seen_sizes.add(int(batch["spatial"].shape[2]))
+            self.assertEqual(seen_sizes, {7, 15})
 
     def test_opp_policy_and_spatial_ownership_targets(self) -> None:
         n = 7

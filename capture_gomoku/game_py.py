@@ -403,7 +403,7 @@ class CaptureGomokuState:
         return self._get_reserve(player) + self._get_on_board(player)
 
     def encode_features(self) -> Tuple[np.ndarray, np.ndarray]:
-        """Encode 14 isotropic spatial planes (14, N, N) and 22 global features (22,)."""
+        """Encode 14 isotropic spatial planes (14, N, N) and 24 global features (22,)."""
         n = self.n
         me = self.to_play
         opp = -me

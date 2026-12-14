@@ -470,14 +470,10 @@ class CaptureGomokuNet(nn.Module):
 
         win_val = 2.0 * torch.sigmoid(out["value_logit"].float()) - 1.0
         if score_utility_weight > 0.0:
-            # KataGo-style static + dynamic lead-aware score utility:
-            # aux_pred[:, 0] predicts final (my_tot - opp_tot) / 20;
-            # global_feats[:, 6] is current (my_tot - opp_tot) / 60 -> *3.0 matches /20 scale.
+            # Monotonic static score utility: aux_pred[:, 0] predicts final (my_tot - opp_tot) / 20.
+            # Never subtract leaf cur_score here (that would penalize immediate captures at fixed pred_score).
             pred_score = out["aux_pred"][:, 0].float()
-            cur_score = 3.0 * global_feats[:, 6].float()
-            static_util = torch.tanh(pred_score / 0.75)
-            dynamic_util = torch.tanh((pred_score - cur_score) / 0.40)
-            score_util = 0.35 * static_util + 0.65 * dynamic_util
+            score_util = torch.tanh(pred_score / 0.75)
             values = ((1.0 - score_utility_weight) * win_val + score_utility_weight * score_util).clamp(-1.0, 1.0)
         else:
             values = win_val

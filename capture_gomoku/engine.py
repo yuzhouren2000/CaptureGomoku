@@ -432,32 +432,29 @@ def search_move(
 ) -> Tuple[int, float, np.ndarray]:
     """Run MCTS on a single state (uses C++ for any state when compiled, pure Python otherwise)."""
     if HAS_CPP_ENGINE:
-        if state.ply == 0:
-            cg_state = _cpp.CppGame(state.n, state.init_reserve_black, state.init_reserve_white)
-        else:
-            cg_state = _cpp.CppGame.from_state(
-                state.n,
-                state.init_reserve_black,
-                state.init_reserve_white,
-                state.board,
-                state.to_play,
-                state.phase,
-                state.reserve_black,
-                state.reserve_white,
-                state.on_board_black,
-                state.on_board_white,
-                state.empty_count,
-                state.last_place_idx,
-                int(state.candidate_lines_mask),
-                bool(state.is_bonus_move),
-                state.chain_length,
-                state.total_captures,
-                state.max_chain,
-                state.ply,
-                bool(state.done),
-                state.winner,
-                state.term_reason,
-            )
+        cg_state = _cpp.CppGame.from_state(
+            state.n,
+            state.init_reserve_black,
+            state.init_reserve_white,
+            state.board,
+            state.to_play,
+            state.phase,
+            state.reserve_black,
+            state.reserve_white,
+            state.on_board_black,
+            state.on_board_white,
+            state.empty_count,
+            state.last_place_idx,
+            int(state.candidate_lines_mask),
+            bool(state.is_bonus_move),
+            state.chain_length,
+            state.total_captures,
+            state.max_chain,
+            state.ply,
+            bool(state.done),
+            state.winner,
+            state.term_reason,
+        )
         return _cpp.run_single_mcts(
             cg_state,
             eval_fn,
