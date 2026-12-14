@@ -239,6 +239,13 @@ public:
             }
         }
 
+        // KataGo-style dynamic c_puct: gently scales exploration with log(parent_n)
+        constexpr float CPUCT_BASE = 196.0f;
+        constexpr float CPUCT_LOG_FACTOR = 0.35f;
+        float eff_c_puct = c_puct * (
+            1.0f + CPUCT_LOG_FACTOR * std::log((static_cast<float>(parent_n) + CPUCT_BASE + 1.0f) / CPUCT_BASE)
+        );
+
         int best_id = p.child_start;
         float best_score = -std::numeric_limits<float>::infinity();
         for (int i = 0; i < p.num_children; ++i) {
@@ -248,7 +255,7 @@ public:
             float q = (n_eff == 0)
                 ? fpu_val
                 : static_cast<float>((ch.value_sum - static_cast<double>(ch.virtual_loss)) / n_eff);
-            float u = c_puct * ch.prior * sqrt_parent / (1.0f + static_cast<float>(n_eff));
+            float u = eff_c_puct * ch.prior * sqrt_parent / (1.0f + static_cast<float>(n_eff));
             float score = q + u;
             if (score > best_score) {
                 best_score = score;
@@ -397,9 +404,15 @@ public:
             }
         } else {
             const MCTSNode& cb = nodes[root.child_start + best_idx];
-            float sqrt_n = std::sqrt(static_cast<float>(root.visits));
+            float root_n_f = static_cast<float>(root.visits);
+            float sqrt_n = std::sqrt(root_n_f);
+            constexpr float CPUCT_BASE = 196.0f;
+            constexpr float CPUCT_LOG_FACTOR = 0.35f;
+            float eff_c_puct = c_puct * (
+                1.0f + CPUCT_LOG_FACTOR * std::log((root_n_f + CPUCT_BASE + 1.0f) / CPUCT_BASE)
+            );
             float q_best = static_cast<float>(cb.value_sum / cb.visits);
-            float target_puct = q_best + c_puct * cb.prior * sqrt_n / (1.0f + static_cast<float>(cb.visits));
+            float target_puct = q_best + eff_c_puct * cb.prior * sqrt_n / (1.0f + static_cast<float>(cb.visits));
 
             for (int i = 0; i < root.num_children; ++i) {
                 const MCTSNode& ch = nodes[root.child_start + i];
@@ -412,10 +425,10 @@ public:
                     continue;
                 }
                 float q_c = static_cast<float>(ch.value_sum / ch.visits);
-                int n_forced_max = static_cast<int>(std::floor(std::sqrt(2.0f * ch.prior * static_cast<float>(root.visits))));
+                int n_forced_max = static_cast<int>(std::floor(std::sqrt(2.0f * ch.prior * root_n_f)));
                 int n_target = ch.visits;
                 if (q_c < target_puct) {
-                    float denom = c_puct * ch.prior * sqrt_n / std::max(1e-5f, target_puct - q_c);
+                    float denom = eff_c_puct * ch.prior * sqrt_n / std::max(1e-5f, target_puct - q_c);
                     n_target = static_cast<int>(std::ceil(denom - 1.0f));
                 }
                 int min_keep = std::max(0, ch.visits - n_forced_max);
@@ -530,10 +543,12 @@ struct RecordedSample {
     std::vector<float> spatial;
     std::vector<float> global_feats;
     std::vector<float> policy;
+    std::vector<int8_t> board_snapshot;
     int to_play = BLACK;
     int ply = 0;
     int last_place_idx = -1;
     int phase = PHASE_PLACE;
+    int action_taken = -1;
     float root_q = 0.0f;
     uint8_t train_policy = 0;
 };
@@ -556,6 +571,8 @@ struct SelfPlayDataset {
     std::vector<int32_t> last_place_idx;
     std::vector<int32_t> phases;
     std::vector<uint8_t> train_policy;
+    std::vector<int32_t> opp_move_idx;   // (M,) next opponent PLACE action index or -1
+    std::vector<int8_t> ownership;       // (M, n, n) near-future occupancy in {-1, 0, +1}
 };
 
 }  // namespace cg

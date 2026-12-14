@@ -292,6 +292,17 @@ class CaptureGomokuNet(nn.Module):
             nn.SiLU(),
             nn.Conv2d(c // 2, 1, kernel_size=1, bias=True),
         )
+        # KataGo-style auxiliary spatial heads (training-only; zero inference cost in infer_mcts)
+        self.opp_place_head = nn.Sequential(
+            nn.Conv2d(c, c // 2, kernel_size=1, bias=False),
+            nn.SiLU(),
+            nn.Conv2d(c // 2, 1, kernel_size=1, bias=True),
+        )
+        self.spatial_aux_head = nn.Sequential(
+            nn.Conv2d(c, c // 2, kernel_size=1, bias=False),
+            nn.SiLU(),
+            nn.Conv2d(c // 2, 1, kernel_size=1, bias=True),
+        )
 
         # Global conditioning vector for non-spatial heads
         self.global_head_mlp = nn.Sequential(
@@ -388,6 +399,8 @@ class CaptureGomokuNet(nn.Module):
         # Spatial heads
         place_logits = self.place_head(trunk).reshape(b, h * w)
         remove_logits = self.remove_head(trunk).reshape(b, h * w)
+        opp_place_logits = self.opp_place_head(trunk).reshape(b, h * w)
+        spatial_aux = self.spatial_aux_head(trunk).squeeze(1)  # (B, H, W)
 
         # Global pooled trunk + global features
         pooled = masked_global_pool(trunk, board_mask)  # (B, 3*C)
@@ -412,6 +425,8 @@ class CaptureGomokuNet(nn.Module):
         return {
             "place_logits": place_logits,
             "remove_logits": remove_logits,
+            "opp_place_logits": opp_place_logits,
+            "spatial_aux": spatial_aux,
             "line_logits": line_logits,
             "value_logit": value_logit,
             "aux_pred": aux_pred,
@@ -452,9 +467,14 @@ class CaptureGomokuNet(nn.Module):
 
         win_val = 2.0 * torch.sigmoid(out["value_logit"].float()) - 1.0
         if score_utility_weight > 0.0:
-            # KataGo-style score utility: blend predicted stone-diff advantage (aux_pred[:, 0] == diff / 20)
-            # so MCTS prefers capturing and building reserve advantage even when win probability is near 50/50.
-            score_util = torch.tanh(out["aux_pred"][:, 0].float() / 0.75)
+            # KataGo-style static + dynamic lead-aware score utility:
+            # aux_pred[:, 0] predicts final (my_tot - opp_tot) / 20;
+            # global_feats[:, 6] is current (my_tot - opp_tot) / 60 -> *3.0 matches /20 scale.
+            pred_score = out["aux_pred"][:, 0].float()
+            cur_score = 3.0 * global_feats[:, 6].float()
+            static_util = torch.tanh(pred_score / 0.75)
+            dynamic_util = torch.tanh((pred_score - cur_score) / 0.40)
+            score_util = 0.35 * static_util + 0.65 * dynamic_util
             values = ((1.0 - score_utility_weight) * win_val + score_utility_weight * score_util).clamp(-1.0, 1.0)
         else:
             values = win_val

@@ -360,6 +360,8 @@ def generate_selfplay_iteration(
                 last_place_idx=res["last_place_idx"].astype(np.int32),
                 phases=res["phases"].astype(np.int32),
                 train_policy=tp.astype(np.uint8),
+                opp_move_idx=res["opp_move_idx"].astype(np.int32),
+                ownership=res["ownership"].astype(np.int8),
             )
             shard_paths.append(str(shard_path))
 

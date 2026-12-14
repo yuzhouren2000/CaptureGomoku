@@ -605,6 +605,51 @@ class TestMCTSAndPipeline(unittest.TestCase):
         self.assertEqual(_stage_defaults("stage2")["allowed_sizes"], [7, 9, 11, 13, 15])
         self.assertEqual(_stage_defaults("stage3")["allowed_sizes"], [7, 8, 9, 10, 11, 12, 13, 14, 15])
 
+    def test_dynamic_score_utility_lead_awareness(self) -> None:
+        model = CaptureGomokuNet("tiny").eval()
+        with torch.no_grad():
+            for param in model.value_head.parameters():
+                param.zero_()
+            for param in model.aux_head.parameters():
+                param.zero_()
+            # Predict +10 final stone diff (0.50 on /20 scale)
+            model.aux_head[-1].bias[0] = 0.50
+
+        sp = torch.zeros((1, 14, 7, 7), dtype=torch.float32)
+        ph = torch.zeros((1,), dtype=torch.long)
+        lp = torch.full((1,), -1, dtype=torch.long)
+
+        # Case A: currently tied (gf[6] = 0) -> gaining +10 stones is strongly positive
+        gf_even = torch.zeros((1, 24), dtype=torch.float32)
+        _, v_gain = model.infer_mcts(sp, gf_even, ph, lp, score_utility_weight=0.15)
+
+        # Case B: currently ahead by +20 stones (gf[6] = 20/60) -> dropping to +10 is penalized vs Case A
+        gf_ahead = torch.zeros((1, 24), dtype=torch.float32)
+        gf_ahead[0, 6] = 20.0 / 60.0
+        _, v_slip = model.infer_mcts(sp, gf_ahead, ph, lp, score_utility_weight=0.15)
+        self.assertGreater(float(v_gain[0]), float(v_slip[0]))
+
+    def test_opp_policy_and_spatial_ownership_targets(self) -> None:
+        n = 7
+
+        def uniform_eval(sp, gf, ph, lp):
+            b = len(sp)
+            return np.zeros((b, n * n + NUM_LINE_ACTIONS), dtype=np.float32), np.zeros((b,), dtype=np.float32)
+
+        res = run_selfplay_bucket(
+            n=n, init_rb_list=[12], init_rw_list=[12], eval_fn=uniform_eval,
+            num_concurrent=1, full_sims=12, fast_sims=8, parallel_leaves=1,
+            seed=11, max_plies=40,
+        )
+        m = int(res["num_samples"])
+        self.assertGreater(m, 5)
+        self.assertEqual(res["opp_move_idx"].shape, (m,))
+        self.assertEqual(res["ownership"].shape, (m, n, n))
+        valid_opp = res["opp_move_idx"][res["opp_move_idx"] >= 0]
+        self.assertGreater(len(valid_opp), 0)
+        self.assertTrue(np.all(valid_opp < n * n))
+        self.assertTrue(np.all(np.isin(res["ownership"], [-1, 0, 1])))
+
     def test_end_to_end_smoke_cpu(self) -> None:
         model = CaptureGomokuNet("tiny").eval()
         eval_fn = make_batched_nn_eval(model, torch.device("cpu"), use_amp=False)

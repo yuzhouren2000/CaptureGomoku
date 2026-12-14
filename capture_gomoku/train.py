@@ -69,6 +69,8 @@ class ReplayBuffer:
                     "last_place_idx": data["last_place_idx"],
                     "phases": data["phases"],
                     "train_policy": data["train_policy"],
+                    "opp_move_idx": data["opp_move_idx"] if "opp_move_idx" in data else np.full((m,), -1, dtype=np.int32),
+                    "ownership": data["ownership"] if "ownership" in data else None,
                 }
                 self.records.append(rec)
                 self.total_samples += m
@@ -110,6 +112,9 @@ class ReplayBuffer:
         lp_batch = np.full((batch_size,), -1, dtype=np.int64)
         ph_batch = np.zeros((batch_size,), dtype=np.int64)
         tp_batch = np.zeros((batch_size,), dtype=np.float32)
+        opp_batch = np.full((batch_size,), -1, dtype=np.int64)
+        own_batch = np.zeros((batch_size, max_n, max_n), dtype=np.float32)
+        has_own_batch = np.zeros((batch_size,), dtype=np.float32)
 
         for b_i, ri in enumerate(rec_indices):
             rec = self.records[ri]
@@ -121,22 +126,38 @@ class ReplayBuffer:
             sp = rec["spatial"][si].astype(np.float32)
             pi = rec["policies"][si].astype(np.float32)
             lp = int(rec["last_place_idx"][si])
+            opp_m = int(rec["opp_move_idx"][si])
+            own_arr = rec["ownership"]
+            own_grid = own_arr[si].astype(np.float32) if own_arr is not None else None
 
             if t != 0:
                 sp = d4_transform_array(sp, t)
                 pi = d4_transform_policy(pi, n, t)
+                if own_grid is not None:
+                    own_grid = d4_transform_array(own_grid[None, :, :], t)[0]
                 if lp >= 0:
                     r0, c0 = divmod(lp, n)
                     r1, c1 = d4_transform_coord(r0, c0, n, t)
                     lp_padded = r1 * max_n + c1
                 else:
                     lp_padded = -1
+                if opp_m >= 0:
+                    r0, c0 = divmod(opp_m, n)
+                    r1, c1 = d4_transform_coord(r0, c0, n, t)
+                    opp_padded = r1 * max_n + c1
+                else:
+                    opp_padded = -1
             else:
                 if lp >= 0:
                     r0, c0 = divmod(lp, n)
                     lp_padded = r0 * max_n + c0
                 else:
                     lp_padded = -1
+                if opp_m >= 0:
+                    r0, c0 = divmod(opp_m, n)
+                    opp_padded = r0 * max_n + c0
+                else:
+                    opp_padded = -1
 
             sp_batch[b_i, :, :n, :n] = sp
             mask_batch[b_i, 0, :n, :n] = 1.0
@@ -158,6 +179,10 @@ class ReplayBuffer:
             lp_batch[b_i] = lp_padded
             ph_batch[b_i] = int(rec["phases"][si])
             tp_batch[b_i] = float(rec["train_policy"][si])
+            opp_batch[b_i] = opp_padded
+            if own_grid is not None:
+                own_batch[b_i, :n, :n] = own_grid
+                has_own_batch[b_i] = 1.0
 
         return {
             "spatial": torch.from_numpy(sp_batch),
@@ -170,6 +195,9 @@ class ReplayBuffer:
             "last_place_idx": torch.from_numpy(lp_batch),
             "phases": torch.from_numpy(ph_batch),
             "train_policy": torch.from_numpy(tp_batch),
+            "opp_move_idx": torch.from_numpy(opp_batch),
+            "ownership": torch.from_numpy(own_batch),
+            "has_ownership": torch.from_numpy(has_own_batch),
         }
 
 
@@ -219,6 +247,9 @@ def train_steps(
         last_place_idx = batch["last_place_idx"].to(device, non_blocking=True)
         phases = batch["phases"].to(device, non_blocking=True)
         train_policy = batch["train_policy"].to(device, non_blocking=True)
+        opp_move_idx = batch["opp_move_idx"].to(device, non_blocking=True)
+        ownership = batch["ownership"].to(device, non_blocking=True)
+        has_ownership = batch["has_ownership"].to(device, non_blocking=True)
 
         optimizer.zero_grad(set_to_none=True)
         with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=amp_enabled):
@@ -259,7 +290,28 @@ def train_steps(
         aux_diff_loss = F.smooth_l1_loss(aux_pred[:, 0], aux_targets[:, 0])
         aux_ply_loss = F.smooth_l1_loss(aux_pred[:, 1], aux_targets[:, 1])
         aux_short_q_loss = F.mse_loss(torch.tanh(aux_pred[:, 2]), short_q_target)
-        aux_loss = 0.50 * aux_diff_loss + 0.20 * aux_ply_loss + 0.80 * aux_short_q_loss
+
+        # Opponent next-move policy auxiliary loss (dense tactical supervision)
+        opp_logits = out["opp_place_logits"].float().masked_fill(~mask_flat, -1e9)
+        valid_opp = opp_move_idx >= 0
+        if bool(valid_opp.any()):
+            opp_pol_loss = F.cross_entropy(opp_logits[valid_opp], opp_move_idx[valid_opp])
+        else:
+            opp_pol_loss = opp_logits.sum() * 0.0
+
+        # Near-future spatial ownership auxiliary loss (dense per-square capture/threat gradients)
+        own_pred = torch.tanh(out["spatial_aux"].float())
+        own_mask = (board_mask.squeeze(1) > 0.5).float() * has_ownership.view(-1, 1, 1)
+        own_denom = own_mask.sum().clamp(min=1.0)
+        own_loss = (F.smooth_l1_loss(own_pred, ownership, reduction="none") * own_mask).sum() / own_denom
+
+        aux_loss = (
+            0.50 * aux_diff_loss
+            + 0.20 * aux_ply_loss
+            + 0.80 * aux_short_q_loss
+            + 0.15 * opp_pol_loss
+            + 0.50 * own_loss
+        )
 
         loss = policy_loss + 0.75 * value_loss + aux_loss
 

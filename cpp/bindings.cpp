@@ -246,9 +246,29 @@ py::dict run_batched_selfplay(
             ds.aux_targets.push_back(aux0);
             ds.aux_targets.push_back(aux1);
             ds.aux_targets.push_back(short_q);
+            int32_t opp_mv = -1;
+            for (int j = idx + 1; j < ep_len; ++j) {
+                const auto& sj = sl.ep_samples[j];
+                if (sj.to_play != s.to_play && sj.phase == PHASE_PLACE && sj.action_taken >= 0 && sj.action_taken < nn) {
+                    opp_mv = static_cast<int32_t>(sj.action_taken);
+                    break;
+                }
+            }
+            const int8_t* fut_board = nullptr;
+            int fut_idx = idx + 16;
+            if (fut_idx < ep_len && static_cast<int>(sl.ep_samples[fut_idx].board_snapshot.size()) == nn) {
+                fut_board = sl.ep_samples[fut_idx].board_snapshot.data();
+            } else {
+                fut_board = sl.state.board.data();
+            }
+            for (int c_i = 0; c_i < nn; ++c_i) {
+                ds.ownership.push_back(static_cast<int8_t>(fut_board[c_i] * s.to_play));
+            }
+
             ds.last_place_idx.push_back(static_cast<int32_t>(s.last_place_idx));
             ds.phases.push_back(static_cast<int32_t>(s.phase));
             ds.train_policy.push_back(s.train_policy);
+            ds.opp_move_idx.push_back(opp_mv);
             ds.num_samples += 1;
         }
         start_next_game(g);
@@ -433,6 +453,8 @@ py::dict run_batched_selfplay(
                 int action = (sl.is_full_search && use_forced_playouts)
                     ? sl.tree.pick_action_from_policy(rec.policy, temp, rng)
                     : sl.tree.pick_action(temp, rng);
+                rec.action_taken = action;
+                rec.board_snapshot.assign(sl.state.board.begin(), sl.state.board.begin() + nn);
                 sl.ep_samples.push_back(std::move(rec));
                 MoveAnalysis analysis;
                 const MCTSNode& root = sl.tree.nodes[0];
@@ -531,6 +553,8 @@ py::dict run_batched_selfplay(
     py::array_t<int32_t> out_lp({m});
     py::array_t<int32_t> out_ph({m});
     py::array_t<uint8_t> out_tp({m});
+    py::array_t<int32_t> out_opp({m});
+    py::array_t<int8_t> out_own({m, n, n});
 
     if (m > 0) {
         std::memcpy(out_sp.mutable_data(), ds.spatial.data(), ds.spatial.size() * sizeof(float));
@@ -541,6 +565,8 @@ py::dict run_batched_selfplay(
         std::memcpy(out_lp.mutable_data(), ds.last_place_idx.data(), ds.last_place_idx.size() * sizeof(int32_t));
         std::memcpy(out_ph.mutable_data(), ds.phases.data(), ds.phases.size() * sizeof(int32_t));
         std::memcpy(out_tp.mutable_data(), ds.train_policy.data(), ds.train_policy.size() * sizeof(uint8_t));
+        std::memcpy(out_opp.mutable_data(), ds.opp_move_idx.data(), ds.opp_move_idx.size() * sizeof(int32_t));
+        std::memcpy(out_own.mutable_data(), ds.ownership.data(), ds.ownership.size() * sizeof(int8_t));
     }
 
     py::list py_replays;
@@ -557,6 +583,8 @@ py::dict run_batched_selfplay(
     out["last_place_idx"] = out_lp;
     out["phases"] = out_ph;
     out["train_policy"] = out_tp;
+    out["opp_move_idx"] = out_opp;
+    out["ownership"] = out_own;
     out["total_games"] = ds.total_games;
     out["num_samples"] = ds.num_samples;
     out["total_nn_evals"] = ds.total_nn_evals;

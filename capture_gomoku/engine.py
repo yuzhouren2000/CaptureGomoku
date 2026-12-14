@@ -299,11 +299,12 @@ class PySearchTree:
         visited_mass = sum(ch.prior for ch in node.children if ch.visits > 0)
         fpu_val = parent_q - fpu_reduction * math.sqrt(max(0.0, visited_mass))
 
+        eff_c_puct = c_puct * (1.0 + 0.35 * math.log((float(node.visits) + 196.0 + 1.0) / 196.0))
         best_ch = node.children[0]
         best_score = -1e18
         for ch in node.children:
             q = fpu_val if ch.visits == 0 else (ch.value_sum / ch.visits)
-            u = c_puct * ch.prior * sqrt_n / (1.0 + ch.visits)
+            u = eff_c_puct * ch.prior * sqrt_n / (1.0 + ch.visits)
             score = q + u
             if score > best_score:
                 best_score = score
@@ -507,6 +508,8 @@ def run_selfplay_bucket(
     sp_list, gf_list, pi_list, val_list, aux_list, lp_list, ph_list, tp_list = (
         [], [], [], [], [], [], [], []
     )
+    opp_list: List[int] = []
+    own_list: List[np.ndarray] = []
     total_games = 0
     total_nn_evals = 0
     black_wins = 0
@@ -555,7 +558,8 @@ def run_selfplay_bucket(
                 temperature=temp,
             )
             sp, gf = state.encode_features()
-            ep_samples.append((sp, gf, pi, state.to_play, state.ply, state.last_place_idx, state.phase, root_q, 1 if is_full else 0))
+            board_snap = state.board.copy()
+            ep_samples.append((sp, gf, pi, state.to_play, state.ply, state.last_place_idx, state.phase, root_q, 1 if is_full else 0, int(action), board_snap))
             candidates = sorted((ch for ch in tree.root.children if ch.visits > 0),
                                 key=lambda ch: (-ch.visits, ch.action))[:3]
             ep_analysis.append((win_rate_from_q(root_q * state.to_play), [
@@ -600,17 +604,28 @@ def run_selfplay_bucket(
         td_black = [z_black] * ep_len
         g_next = z_black
         for i_s in range(ep_len - 1, -1, -1):
-            _, _, _, s_to_play, _, _, _, s_rq, s_tp = ep_samples[i_s]
+            _, _, _, s_to_play, _, _, _, s_rq, s_tp, _, _ = ep_samples[i_s]
             td_black[i_s] = g_next
             q_black = max(-1.0, min(1.0, float(s_rq))) * float(s_to_play)
             lam = 0.85 if s_tp != 0 else 0.96
             g_next = (1.0 - lam) * q_black + lam * g_next
-        for i_s, (sp, gf, pi, to_play, ply, lp, ph, rq, tp) in enumerate(ep_samples):
+        nn = n * n
+        for i_s, (sp, gf, pi, to_play, ply, lp, ph, rq, tp, act_taken, _) in enumerate(ep_samples):
             val = 0.0 if winner == EMPTY else (1.0 if winner == to_play else -1.0)
             diff = (b_tot - w_tot) if to_play == BLACK else (w_tot - b_tot)
             aux0 = float(diff) / 20.0
             aux1 = math.log1p(max(0, t_plies - ply)) / 5.0
             short_q = max(-1.0, min(1.0, float(td_black[i_s] * float(to_play))))
+
+            opp_mv = -1
+            for j_s in range(i_s + 1, ep_len):
+                j_tp, j_ph, j_act = ep_samples[j_s][3], ep_samples[j_s][6], ep_samples[j_s][9]
+                if j_tp != to_play and j_ph == 0 and 0 <= j_act < nn:
+                    opp_mv = int(j_act)
+                    break
+            fut_idx = i_s + 16
+            fut_board = ep_samples[fut_idx][10] if fut_idx < ep_len else state.board
+            own_grid = (fut_board * int(to_play)).astype(np.int8)
 
             sp_list.append(sp)
             gf_list.append(gf)
@@ -620,6 +635,8 @@ def run_selfplay_bucket(
             lp_list.append(lp)
             ph_list.append(ph)
             tp_list.append(tp)
+            opp_list.append(opp_mv)
+            own_list.append(own_grid)
 
     m = len(val_list)
     if m == 0:
@@ -632,6 +649,8 @@ def run_selfplay_bucket(
             "last_place_idx": np.zeros((0,), dtype=np.int32),
             "phases": np.zeros((0,), dtype=np.int32),
             "train_policy": np.zeros((0,), dtype=np.uint8),
+            "opp_move_idx": np.zeros((0,), dtype=np.int32),
+            "ownership": np.zeros((0, n, n), dtype=np.int8),
             "total_games": total_games,
             "num_samples": 0,
             "total_nn_evals": total_nn_evals,
@@ -652,6 +671,8 @@ def run_selfplay_bucket(
         "last_place_idx": np.array(lp_list, dtype=np.int32),
         "phases": np.array(ph_list, dtype=np.int32),
         "train_policy": np.array(tp_list, dtype=np.uint8),
+        "opp_move_idx": np.array(opp_list, dtype=np.int32),
+        "ownership": np.stack(own_list).astype(np.int8),
         "total_games": total_games,
         "num_samples": m,
         "total_nn_evals": total_nn_evals,
