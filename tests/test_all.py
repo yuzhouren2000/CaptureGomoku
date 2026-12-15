@@ -951,6 +951,58 @@ class TestCppParity(unittest.TestCase):
             else:
                 self.assertLess(short_q, -0.6, f"White sample {idx} got corrupted root_q={short_q}")
 
+    def test_pick_action_high_visits_low_temp_no_overflow(self) -> None:
+        from capture_gomoku.engine import PySearchTree, search_move
+
+        n = 7
+        action_size = n * n + NUM_LINE_ACTIONS
+
+        def peaked_eval(sp, gf, ph, lp):
+            b = len(sp)
+            logits = np.full((b, action_size), -10.0, dtype=np.float32)
+            logits[:, 24] = 10.0
+            vals = np.zeros((b,), dtype=np.float32)
+            return logits, vals
+
+        st = CaptureGomokuState(n, 20, 20)
+        # Low temperature 0.02 (exponent 50) with 200 visits would overflow float32 (200**50 > 1e115)
+        a_cpp, _, _ = search_move(st, peaked_eval, num_sims=200, parallel_leaves=4, add_noise=False, temperature=0.02, seed=7)
+        self.assertEqual(a_cpp, 24)
+
+        py_tree = PySearchTree(st, np.random.default_rng(7))
+        a_py, _, _ = py_tree.run(peaked_eval, num_sims=200, add_noise=False, temperature=0.02)
+        self.assertEqual(a_py, 24)
+
+    def test_parallel_leaves_deduplicates_unexpanded_leaf(self) -> None:
+        from capture_gomoku.engine import search_move
+
+        # Construct a state where after Black's move 4 (completing 5-in-a-row),
+        # PHASE_REMOVE has only 1 White stone on the board (1 legal move inside the tree).
+        n = 7
+        st = CaptureGomokuState(n, 20, 20)
+        # Black plays (0,0),(0,1),(0,2),(0,3); White plays (6,6),(6,5),(6,4),(6,3) -> wait, only 1 White stone needed
+        # Place 4 Black stones and 1 White stone by stepping manually? Easier: just use normal game where
+        # one move has overwhelming prior so parallel_leaves=4 would collide on the same unexpanded child.
+        action_size = n * n + NUM_LINE_ACTIONS
+        eval_calls = []
+
+        def tracking_eval(sp, gf, ph, lp):
+            b = len(sp)
+            eval_calls.append(b)
+            # Check no duplicate board states inside the same batch
+            if b > 1:
+                flat = sp.reshape(b, -1)
+                uniq = np.unique(flat, axis=0)
+                self.assertEqual(len(uniq), b, "Duplicate unexpanded leaf evaluated in same parallel_leaves batch")
+            logits = np.full((b, action_size), -30.0, dtype=np.float32)
+            logits[:, 24] = 30.0
+            vals = np.zeros((b,), dtype=np.float32)
+            return logits, vals
+
+        a, _, _ = search_move(st, tracking_eval, num_sims=24, parallel_leaves=4, add_noise=False, temperature=0.0, seed=11)
+        self.assertEqual(a, 24)
+        self.assertGreater(sum(eval_calls), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

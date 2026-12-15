@@ -51,6 +51,9 @@
       min = axis.min ?? min - padding;
       max = axis.max ?? max + padding;
     }
+    if (max <= min) {
+      max = min + Math.max(1, Math.abs(min) * 0.05);
+    }
     const roughStep = (max - min) / 4;
     const magnitude = 10 ** Math.floor(Math.log10(roughStep));
     const step = [1, 2, 2.5, 5, 10].find(n => n * magnitude >= roughStep) * magnitude;
@@ -78,7 +81,7 @@
     const rightScale = rightAxis && chartAxisScale(rightAxis, seriesList.filter(s => s.axis === "right"));
     const xMin = Math.min(...xValues), xMax = Math.max(...xValues);
     const xToPx = value => padL + (xMin === xMax ? plotW / 2 : (value - xMin) / (xMax - xMin) * plotW);
-    const yToPx = (value, scale) => padT + plotH - (value - scale.min) / (scale.max - scale.min) * plotH;
+    const yToPx = (value, scale) => padT + plotH - (scale.max <= scale.min ? 0.5 : (value - scale.min) / (scale.max - scale.min)) * plotH;
 
     let axes = `<text class="chart-axis-title" x="16" y="18" fill="${leftAxis.color || "#b8c7dc"}">${leftAxis.label}</text>`;
     axes += `<path d="M${padL},${padT} V${H - padB} H${W - padR}" fill="none" stroke="#52627a"/>`;

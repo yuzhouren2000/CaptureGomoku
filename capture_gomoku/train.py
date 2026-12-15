@@ -105,7 +105,7 @@ class ReplayBuffer:
         size_keys = sorted(by_size.keys())
         size_weights = np.array(
             [
-                sum(float(max(1, int(self.records[ri]["values"].shape[0]))) ** 0.75 for ri in by_size[sz])
+                float(max(1, sum(int(self.records[ri]["values"].shape[0]) for ri in by_size[sz]))) ** 0.75
                 for sz in size_keys
             ],
             dtype=np.float64,
@@ -272,11 +272,12 @@ def train_steps(
         has_ownership = batch["has_ownership"].to(device, non_blocking=True)
 
         optimizer.zero_grad(set_to_none=True)
+        model_mask = None if bool((board_mask > 0.5).all()) else board_mask
         with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=amp_enabled):
             out = model(
                 spatial,
                 global_feats,
-                board_mask=board_mask,
+                board_mask=model_mask,
                 last_place_idx=last_place_idx,
             )
 

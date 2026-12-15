@@ -366,6 +366,10 @@ py::dict run_batched_selfplay(
             for (int l = 0; l < k; ++l) {
                 if (sl.tree.select_leaf(tmp_path, c_puct, fpu_reduction, use_vloss, force_root)) {
                     int leaf_id = tmp_path.back();
+                    if (use_vloss && sl.tree.nodes[leaf_id].virtual_loss > 1) {
+                        sl.tree.revert_virtual_loss(tmp_path);
+                        break;
+                    }
                     sl.tree.get_or_build_state(leaf_id);
                     gb.leaf_state_indices.push_back(sl.tree.state_idx[leaf_id]);
                     int sym = use_d4_eval ? static_cast<int>(rng() & 7ULL) : 0;
@@ -643,6 +647,10 @@ py::tuple run_single_mcts(
         for (int l = 0; l < k; ++l) {
             if (tree.select_leaf(tmp_path, c_puct, fpu_reduction, use_vloss, false)) {
                 int leaf_id = tmp_path.back();
+                if (use_vloss && tree.nodes[leaf_id].virtual_loss > 1) {
+                    tree.revert_virtual_loss(tmp_path);
+                    break;
+                }
                 tree.get_or_build_state(leaf_id);
                 leaf_state_indices.push_back(tree.state_idx[leaf_id]);
                 paths.push_back(tmp_path);
@@ -813,6 +821,10 @@ py::dict run_eval_match(
             for (int l = 0; l < k; ++l) {
                 if (sl.tree.select_leaf(tmp_path, c_puct, fpu_reduction, use_vloss, false)) {
                     int leaf_id = tmp_path.back();
+                    if (use_vloss && sl.tree.nodes[leaf_id].virtual_loss > 1) {
+                        sl.tree.revert_virtual_loss(tmp_path);
+                        break;
+                    }
                     sl.tree.get_or_build_state(leaf_id);
                     int si = sl.tree.state_idx[leaf_id];
                     if (is_a_turn) {

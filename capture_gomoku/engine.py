@@ -389,11 +389,11 @@ class PySearchTree:
 
         pi = np.zeros(action_size, dtype=np.float32)
         if self.root.children:
-            visits = np.array([ch.visits for ch in self.root.children], dtype=np.float32)
+            visits = np.array([ch.visits for ch in self.root.children], dtype=np.float64)
             vsum = float(np.sum(visits))
             if vsum > 0:
                 for ch, v in zip(self.root.children, visits):
-                    pi[ch.action] = v / vsum
+                    pi[ch.action] = float(v / vsum)
             else:
                 for ch in self.root.children:
                     pi[ch.action] = ch.prior
@@ -402,14 +402,18 @@ class PySearchTree:
                 best_idx = int(np.argmax(visits))
                 action = self.root.children[best_idx].action
             else:
-                scaled = np.power(visits, 1.0 / temperature)
-                ssum = float(np.sum(scaled))
-                if ssum <= 0:
+                max_v = float(np.max(visits))
+                if max_v <= 0.0:
                     action = self.root.children[0].action
                 else:
-                    probs = scaled / ssum
-                    idx = int(self.rng.choice(len(self.root.children), p=probs))
-                    action = self.root.children[idx].action
+                    scaled = np.where(visits > 0.0, np.power(visits / max_v, 1.0 / float(temperature)), 0.0)
+                    ssum = float(np.sum(scaled))
+                    if ssum <= 0.0 or not np.isfinite(ssum):
+                        action = self.root.children[int(np.argmax(visits))].action
+                    else:
+                        probs = scaled / ssum
+                        idx = int(self.rng.choice(len(self.root.children), p=probs))
+                        action = self.root.children[idx].action
         else:
             action = -1
 

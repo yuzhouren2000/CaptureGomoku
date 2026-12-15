@@ -291,6 +291,14 @@ public:
         nodes[path[0]].value_sum += static_cast<double>(v_node);
     }
 
+    void revert_virtual_loss(const std::vector<int>& path) {
+        for (int nid : path) {
+            if (nodes[nid].virtual_loss > 0) {
+                --nodes[nid].virtual_loss;
+            }
+        }
+    }
+
     bool select_leaf(
         std::vector<int>& path_out,
         float c_puct,
@@ -476,16 +484,25 @@ public:
             return best_a;
         }
 
+        int max_v = 0;
+        for (int i = 0; i < root.num_children; ++i) {
+            int v = nodes[root.child_start + i].visits;
+            if (v > max_v) max_v = v;
+        }
+        if (max_v <= 0) {
+            return nodes[root.child_start].action_from_parent;
+        }
         double inv_temp = 1.0 / static_cast<double>(temperature);
         std::vector<double> probs(root.num_children, 0.0);
         double sum = 0.0;
+        double max_vd = static_cast<double>(max_v);
         for (int i = 0; i < root.num_children; ++i) {
             int v = nodes[root.child_start + i].visits;
-            double p = (v > 0) ? std::pow(static_cast<double>(v), inv_temp) : 0.0;
+            double p = (v > 0) ? std::pow(static_cast<double>(v) / max_vd, inv_temp) : 0.0;
             probs[i] = p;
             sum += p;
         }
-        if (sum <= 0.0) {
+        if (sum <= 0.0 || !std::isfinite(sum)) {
             return nodes[root.child_start].action_from_parent;
         }
         std::discrete_distribution<int> dist(probs.begin(), probs.end());

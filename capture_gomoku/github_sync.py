@@ -108,7 +108,12 @@ def upload_asset(
         new_id = new_asset["id"]
         for old_id in existing_ids:
             del_url = f"https://api.github.com/repos/{repo}/releases/assets/{old_id}"
-            _api_request(del_url, token, method="DELETE")
+            d_status, d_body = _api_request(del_url, token, method="DELETE")
+            if d_status not in (200, 204, 404):
+                raise RuntimeError(
+                    f"Delete old asset {asset_name} ({old_id}) failed ({d_status}): "
+                    f"{d_body.decode('utf-8', 'ignore')}"
+                )
         patch_url = f"https://api.github.com/repos/{repo}/releases/assets/{new_id}"
         p_status, p_body = _api_request(
             patch_url,
