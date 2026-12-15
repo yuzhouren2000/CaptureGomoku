@@ -56,30 +56,35 @@ def _build_cycle_groups(
     sizes_per_iter: int,
     cycle_idx: int,
 ) -> List[List[int]]:
-    deck: List[int] = []
-    min_w = min(float(size_weights.get(s, 1.0)) for s in sizes)
-    for s in sizes:
-        cnt = max(1, min(4, int(round(float(size_weights.get(s, 1.0)) / max(1e-6, min_w)))))
-        deck.extend([int(s)] * cnt)
+    # Allocate slots via Hamilton / Largest Remainder method onto a multiple of sizes_per_iter
+    # so empirical board-size frequencies match size_weights without small-integer rounding skew.
+    base_slots = max(14, len(sizes) * 2)
+    total_slots = ((base_slots + sizes_per_iter - 1) // sizes_per_iter) * sizes_per_iter
+    max_per_size = max(1, total_slots // sizes_per_iter)
 
-    rem = len(deck) % sizes_per_iter
-    if rem != 0:
-        need = sizes_per_iter - rem
-        sorted_by_w = sorted(sizes, key=lambda x: (-float(size_weights.get(x, 1.0)), x))
-        tail = set(deck[-rem:])
-        for s in sorted_by_w:
-            if need <= 0:
-                break
-            if int(s) not in tail:
-                deck.append(int(s))
-                tail.add(int(s))
-                need -= 1
-        while need > 0:
-            for s in sorted_by_w:
-                if need <= 0:
-                    break
-                deck.append(int(s))
-                need -= 1
+    w_vals = [max(1e-6, float(size_weights.get(s, 1.0))) for s in sizes]
+    w_sum = sum(w_vals)
+    quotas = [total_slots * (w / w_sum) for w in w_vals]
+    counts = [max(1, min(max_per_size, int(q))) for q in quotas]
+
+    # Adjust counts to hit total_slots exactly using largest/smallest remainders (tie-broken by cycle_idx)
+    n_sz = len(sizes)
+    while sum(counts) < total_slots:
+        cands = [i for i in range(n_sz) if counts[i] < max_per_size]
+        if not cands:
+            break
+        best_i = max(cands, key=lambda i: (quotas[i] - counts[i], ((i + cycle_idx) % n_sz)))
+        counts[best_i] += 1
+    while sum(counts) > total_slots:
+        cands = [i for i in range(n_sz) if counts[i] > 1]
+        if not cands:
+            break
+        worst_i = min(cands, key=lambda i: (quotas[i] - counts[i], ((i + cycle_idx) % n_sz)))
+        counts[worst_i] -= 1
+
+    deck: List[int] = []
+    for s, cnt in zip(sizes, counts):
+        deck.extend([int(s)] * cnt)
 
     pairs_per_cycle = max(1, len(deck) // sizes_per_iter)
     rng = np.random.default_rng(10007 + cycle_idx * 97 + len(sizes) * 13)

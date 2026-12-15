@@ -305,6 +305,7 @@ def sync_upload_run(
         ("komi_stats.json", dash_dir / "komi_stats.json"),
         ("games.json", dash_dir / "games.json"),
     ]
+    latest_anchor_name: Optional[str] = None
     anchors_path = run_dir / "anchors.json"
     if anchors_path.exists():
         try:
@@ -315,9 +316,48 @@ def sync_upload_run(
         except Exception:
             pass
 
+    # Skip re-uploading unchanged large static checkpoints (best.pt, current anchor) if already on Release
+    sync_state_path = run_dir / ".sync_state.json"
+    sync_state: Dict[str, List[int]] = {}
+    if sync_state_path.exists():
+        try:
+            sync_state = json.loads(sync_state_path.read_text(encoding="utf-8"))
+        except Exception:
+            sync_state = {}
+    remote_names = {str(a.get("name", "")) for a in release.get("assets", [])}  # type: ignore[union-attr]
+    cacheable_names = {"best.pt"}
+    if latest_anchor_name:
+        cacheable_names.add(latest_anchor_name)
+
     for name, path in upload_pairs:
-        if path.exists():
-            upload_asset(repo, release, path, name, token)
+        if not path.exists():
+            continue
+        st = path.stat()
+        sig = [int(st.st_mtime_ns), int(st.st_size)]
+        if name in cacheable_names and name in remote_names and sync_state.get(name) == sig:
+            continue
+        upload_asset(repo, release, path, name, token)
+        if name in cacheable_names:
+            sync_state[name] = sig
+
+    # Prune superseded historical anchor_iter_*.pt assets from the Release to prevent unbounded bloat
+    if latest_anchor_name:
+        for asset in release.get("assets", []):  # type: ignore[union-attr]
+            aname = str(asset.get("name", ""))
+            if (
+                aname.startswith("anchor_iter_")
+                and aname.endswith(".pt")
+                and aname != latest_anchor_name
+            ):
+                del_url = f"https://api.github.com/repos/{repo}/releases/assets/{asset['id']}"
+                _api_request(del_url, token, method="DELETE")
+
+    try:
+        tmp_ss = sync_state_path.with_name(f"{sync_state_path.name}.tmp")
+        tmp_ss.write_text(json.dumps(sync_state), encoding="utf-8")
+        os.replace(tmp_ss, sync_state_path)
+    except Exception:
+        pass
 
     replay_dir = run_dir / "replay"
     shards = sorted(replay_dir.glob("iter_*.npz")) if replay_dir.exists() else []

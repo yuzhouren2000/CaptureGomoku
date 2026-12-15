@@ -367,6 +367,7 @@ class CaptureGomokuNet(nn.Module):
         global_feats: torch.Tensor,
         board_mask: Optional[torch.Tensor] = None,
         last_place_idx: Optional[torch.Tensor] = None,
+        include_train_aux: bool = True,
     ) -> Dict[str, torch.Tensor]:
         """Forward pass.
 
@@ -378,8 +379,9 @@ class CaptureGomokuNet(nn.Module):
         """
         b, _, h, w = spatial.shape
         if board_mask is not None:
-            board_mask = board_mask.to(dtype=spatial.dtype)
-            x = self.spatial_stem(spatial * board_mask)
+            x = self.spatial_stem(spatial * board_mask.to(dtype=spatial.dtype))
+            # Match autocast trunk dtype (fp16/bf16) so downstream mask multiplications never upcast to fp32
+            board_mask = board_mask.to(dtype=x.dtype)
             g_bias = self.global_stem(global_feats).unsqueeze(-1).unsqueeze(-1)
             x = F.silu(x + g_bias) * board_mask
             attn_mask: Optional[torch.Tensor] = (board_mask.reshape(b, 1, 1, h * w) > 0.5)
@@ -402,8 +404,6 @@ class CaptureGomokuNet(nn.Module):
         # Spatial heads
         place_logits = self.place_head(trunk).reshape(b, h * w)
         remove_logits = self.remove_head(trunk).reshape(b, h * w)
-        opp_place_logits = self.opp_place_head(trunk).reshape(b, h * w)
-        spatial_aux = self.spatial_aux_head(trunk).squeeze(1)  # (B, H, W)
 
         # Global pooled trunk + global features
         pooled = masked_global_pool(trunk, board_mask)  # (B, 3*C)
@@ -425,15 +425,17 @@ class CaptureGomokuNet(nn.Module):
 
         line_logits = self.line_head(torch.cat([gv, anchor], dim=1))  # (B, 20)
 
-        return {
+        out: Dict[str, torch.Tensor] = {
             "place_logits": place_logits,
             "remove_logits": remove_logits,
-            "opp_place_logits": opp_place_logits,
-            "spatial_aux": spatial_aux,
             "line_logits": line_logits,
             "value_logit": value_logit,
             "aux_pred": aux_pred,
         }
+        if include_train_aux:
+            out["opp_place_logits"] = self.opp_place_head(trunk).reshape(b, h * w)
+            out["spatial_aux"] = self.spatial_aux_head(trunk).squeeze(1)  # (B, H, W)
+        return out
 
     @torch.inference_mode()
     def infer_mcts(
@@ -446,7 +448,13 @@ class CaptureGomokuNet(nn.Module):
         score_utility_weight: float = 0.15,
     ) -> Tuple[torch.Tensor, torch.Tensor]:
         """Return unified policy logits (B, H*W + 20) and utility values in [-1, 1] (B,)."""
-        out = self.forward(spatial, global_feats, board_mask=board_mask, last_place_idx=last_place_idx)
+        out = self.forward(
+            spatial,
+            global_feats,
+            board_mask=board_mask,
+            last_place_idx=last_place_idx,
+            include_train_aux=False,
+        )
         b = spatial.shape[0]
         hw = spatial.shape[2] * spatial.shape[3]
         policy = torch.full(

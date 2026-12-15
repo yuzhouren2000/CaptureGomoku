@@ -308,7 +308,7 @@ class PySearchTree:
             if node.parent is not None and node.to_play != node.parent.to_play:
                 parent_q = -parent_q
         visited_mass = sum(ch.prior for ch in node.children if ch.visits > 0)
-        fpu_val = parent_q - fpu_reduction * math.sqrt(max(0.0, visited_mass))
+        fpu_val = max(-1.0, parent_q - fpu_reduction * math.sqrt(max(0.0, visited_mass)))
 
         eff_c_puct = c_puct * (1.0 + 0.35 * math.log((float(node.visits) + 196.0 + 1.0) / 196.0))
         best_ch = node.children[0]

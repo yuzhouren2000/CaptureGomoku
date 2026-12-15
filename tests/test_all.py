@@ -1106,6 +1106,41 @@ class TestCppParity(unittest.TestCase):
             buf.load_from_dir(rdir)
             self.assertEqual(buf.total_samples, 25)
 
+    def test_cycle_groups_hamilton_weights_and_infer_skips_train_aux(self) -> None:
+        from capture_gomoku.selfplay import _build_cycle_groups
+        from capture_gomoku.pipeline import _stage_defaults
+        s1_w = _stage_defaults('stage1')['size_weights']
+        s2_w = _stage_defaults('stage2')['size_weights']
+
+        # Stage 1 (7, 9, 11 with weights 2.5, 2.5, 2.0): 7 and 9 must have identical long-run frequency
+        s1_counts = {7: 0, 9: 0, 11: 0}
+        for c in range(6):
+            for grp in _build_cycle_groups([7, 9, 11], s1_w, 2, c):
+                for sz in grp:
+                    s1_counts[sz] += 1
+        self.assertEqual(s1_counts[7], s1_counts[9])
+        tot1 = sum(s1_counts.values())
+        self.assertAlmostEqual(s1_counts[7] / tot1, 2.5 / 7.0, delta=0.03)
+        self.assertAlmostEqual(s1_counts[11] / tot1, 2.0 / 7.0, delta=0.03)
+
+        # Stage 2 (7, 9, 11, 13, 15): 7x7 should be ~25% (not 37.5%), 11x11 ~20% (not 12.5%)
+        s2_counts = {7: 0, 9: 0, 11: 0, 13: 0, 15: 0}
+        for c in range(10):
+            for grp in _build_cycle_groups([7, 9, 11, 13, 15], s2_w, 2, c):
+                for sz in grp:
+                    s2_counts[sz] += 1
+        tot2 = sum(s2_counts.values())
+        self.assertAlmostEqual(s2_counts[7] / tot2, 0.25, delta=0.03)
+        self.assertAlmostEqual(s2_counts[11] / tot2, 0.20, delta=0.03)
+
+        # Model forward(include_train_aux=False) omits train-only heads
+        model = CaptureGomokuNet("tiny").eval()
+        sp = torch.zeros((2, 14, 7, 7), dtype=torch.float32)
+        gf = torch.zeros((2, 24), dtype=torch.float32)
+        out_inf = model(sp, gf, include_train_aux=False)
+        self.assertNotIn("opp_place_logits", out_inf)
+        self.assertNotIn("spatial_aux", out_inf)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -454,6 +454,17 @@ def run_pipeline(
         initial_seen_samples=restored_seen_samples,
     )
     if start_iter > 1:
+        # Remove orphan shards from a previous crashed attempt at iteration >= start_iter
+        # so changing allowed_sizes/sizes_per_iter on resume cannot mix stale shards in.
+        if replay_dir.exists():
+            for fp in replay_dir.glob("iter_*.npz"):
+                parts = fp.stem.split("_")
+                try:
+                    shard_it = int(parts[1]) if len(parts) >= 2 and parts[0] == "iter" else None
+                except ValueError:
+                    shard_it = None
+                if shard_it is not None and shard_it >= start_iter:
+                    fp.unlink(missing_ok=True)
         buffer.load_from_dir(replay_dir, max_iter=start_iter - 1)
 
     for it in range(start_iter, max_iters + 1):
@@ -641,6 +652,7 @@ def run_pipeline(
 
             if (
                 (bool(record.get("promoted_best")) and (it - int(cur_anchor["iteration"]) >= int(cfg["anchor_every"])))
+                or (anc_score >= 0.90 and (it - int(cur_anchor["iteration"]) >= int(cfg["anchor_every"])))
                 or (int(cur_anchor["iteration"]) == 0 and it >= 5 and anc_score >= 0.95)
             ):
                 new_a_file = f"anchor_iter_{it:04d}.pt"
@@ -664,25 +676,11 @@ def run_pipeline(
         record["cu_used"] = round(float(budget["cu_used"]), 3)
         record["max_cu"] = round(float(max_cu), 2)
 
-        _atomic_torch_save(
-            {
-                "iteration": it,
-                "global_step": global_step,
-                "preset": preset,
-                "model": model.state_dict(),
-                "ema_model": ema_model.state_dict(),
-                "optimizer": optimizer.state_dict(),
-                "scaler": scaler.state_dict(),
-                "total_seen_samples": buffer.total_seen_samples,
-            },
-            latest_path,
-        )
-
         with metrics_path.open("a", encoding="utf-8") as f:
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
         all_metrics.append(record)
 
-        # Write dashboard_data bundle atomically
+        # Write dashboard_data bundle atomically BEFORE committing latest.pt
         _atomic_write_text(komi_stats_path, json.dumps(komi_stats, indent=2, ensure_ascii=False))
         _atomic_write_text(games_json_path, json.dumps(rolling_games, ensure_ascii=False, separators=(",", ":")))
         _atomic_write_text(dash_dir / "metrics.json", json.dumps(all_metrics, ensure_ascii=False))
@@ -716,6 +714,21 @@ def run_pipeline(
             "updated_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
         }
         _atomic_write_text(dash_dir / "summary.json", json.dumps(summary, indent=2, ensure_ascii=False))
+
+        # Commit latest.pt last so a crash mid-save never skips recording metrics/stats for iteration `it`.
+        _atomic_torch_save(
+            {
+                "iteration": it,
+                "global_step": global_step,
+                "preset": preset,
+                "model": model.state_dict(),
+                "ema_model": ema_model.state_dict(),
+                "optimizer": optimizer.state_dict(),
+                "scaler": scaler.state_dict(),
+                "total_seen_samples": buffer.total_seen_samples,
+            },
+            latest_path,
+        )
 
         print(
             f"[Iter {it:03d} | {active_stage}] evals/s={record['sp_evals_per_sec']} | "
