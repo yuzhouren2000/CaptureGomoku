@@ -72,6 +72,14 @@
     return { min, max, ticks, decimals };
   }
 
+  function hideActiveChartTooltip() {
+    const tip = document.getElementById("chart-tooltip");
+    if (tip) tip.classList.add("hidden");
+    document.querySelectorAll(".chart-crosshair").forEach(line => {
+      line.style.display = "none";
+    });
+  }
+
   function renderSvgChart(containerId, seriesList, xValues, { leftAxis, rightAxis }) {
     const el = document.getElementById(containerId);
     if (!xValues.length || seriesList.every(s => s.data.every(v => !Number.isFinite(v)))) {
@@ -129,19 +137,34 @@
       .join("");
     const xTitle = `<text class="chart-axis-title" x="${padL + plotW / 2}" y="${H - 5}" text-anchor="middle" fill="#b8c7dc">训练轮次（Iter）</text>`;
     const description = `${leftAxis.label}${rightAxis ? `，右轴${rightAxis.label}` : ""}，横轴为训练轮次`;
-    el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${description}">${axes}${paths}${xLabels}${xTitle}</svg>`;
+    el.innerHTML = `<svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${description}">${axes}<line class="chart-crosshair" y1="${padT}" y2="${H - padB}" stroke="#fbbf24" stroke-dasharray="3 3" style="display:none"/>${paths}${xLabels}${xTitle}</svg>`;
     const svg = el.querySelector("svg");
+    const crosshair = svg.querySelector(".chart-crosshair");
     const tip = document.getElementById("chart-tooltip");
-    svg.addEventListener("pointermove", e => {
+    let touchActive = false;
+
+    const showTipAt = (e, clampToPlot) => {
       const rect = svg.getBoundingClientRect();
-      const relX = (e.clientX - rect.left) / rect.width * W;
+      if (!rect.width || !rect.height) return;
+      let relX = (e.clientX - rect.left) / rect.width * W;
       const relY = (e.clientY - rect.top) / rect.height * H;
-      if (relX < padL || relX > W - padR || relY < padT || relY > H - padB) {
-        tip.classList.add("hidden");
-        return;
+      if (!clampToPlot) {
+        if (relX < padL || relX > W - padR || relY < padT || relY > H - padB) {
+          tip.classList.add("hidden");
+          if (crosshair) crosshair.style.display = "none";
+          return;
+        }
+      } else {
+        relX = Math.max(padL, Math.min(W - padR, relX));
       }
       const iteration = xMin + (relX - padL) / plotW * (xMax - xMin);
       const idx = xValues.reduce((nearest, value, i) => Math.abs(value - iteration) < Math.abs(xValues[nearest] - iteration) ? i : nearest, 0);
+      const snapX = xToPx(xValues[idx]);
+      if (crosshair) {
+        crosshair.setAttribute("x1", snapX);
+        crosshair.setAttribute("x2", snapX);
+        crosshair.style.display = "";
+      }
       const rows = seriesList.map(s => {
         const value = s.data[idx];
         const valueText = Number.isFinite(value) ? `${formatChartNumber(value, s.decimals ?? 2)} ${s.unit}` : "暂无数据";
@@ -150,14 +173,52 @@
       });
       tip.innerHTML = `<div><b>训练轮次 ${xValues[idx]}</b></div>${rows.join("")}`;
       tip.classList.remove("hidden");
-      tip.style.left = `${Math.max(8, Math.min(e.clientX + 12, window.innerWidth - tip.offsetWidth - 8))}px`;
-      tip.style.top = `${Math.max(8, Math.min(e.clientY + 12, window.innerHeight - tip.offsetHeight - 8))}px`;
+      const isTouch = e.pointerType === "touch" || e.pointerType === "pen";
+      if (isTouch) {
+        const leftPos = Math.max(8, Math.min(e.clientX - tip.offsetWidth / 2, window.innerWidth - tip.offsetWidth - 8));
+        let topPos = e.clientY - tip.offsetHeight - 28;
+        if (topPos < 8) {
+          topPos = Math.min(e.clientY + 24, window.innerHeight - tip.offsetHeight - 8);
+        }
+        tip.style.left = `${leftPos}px`;
+        tip.style.top = `${Math.max(8, topPos)}px`;
+      } else {
+        tip.style.left = `${Math.max(8, Math.min(e.clientX + 12, window.innerWidth - tip.offsetWidth - 8))}px`;
+        tip.style.top = `${Math.max(8, Math.min(e.clientY + 12, window.innerHeight - tip.offsetHeight - 8))}px`;
+      }
+    };
+
+    svg.addEventListener("pointerdown", e => {
+      if (e.pointerType !== "mouse") {
+        hideActiveChartTooltip();
+        touchActive = true;
+        showTipAt(e, true);
+      } else {
+        showTipAt(e, false);
+      }
     });
-    svg.addEventListener("pointerleave", () => tip.classList.add("hidden"));
-    svg.addEventListener("pointerup", e => {
-      if (e.pointerType === "touch") tip.classList.add("hidden");
+    svg.addEventListener("pointermove", e => {
+      if (e.pointerType === "mouse") {
+        showTipAt(e, false);
+      } else if (touchActive) {
+        showTipAt(e, true);
+      }
     });
-    svg.addEventListener("pointercancel", () => tip.classList.add("hidden"));
+    svg.addEventListener("pointerup", () => {
+      touchActive = false;
+    });
+    svg.addEventListener("pointerleave", e => {
+      if (e.pointerType === "mouse") {
+        tip.classList.add("hidden");
+        if (crosshair) crosshair.style.display = "none";
+      }
+    });
+    svg.addEventListener("pointercancel", () => {
+      touchActive = false;
+      tip.classList.add("hidden");
+      if (crosshair) crosshair.style.display = "none";
+    });
+    svg.addEventListener("contextmenu", e => e.preventDefault());
   }
 
   function winColorBadge(prob) {
@@ -719,13 +780,24 @@
       <text x="${left}" y="136" text-anchor="middle">0</text><text x="${(left + right) / 2}" y="136" text-anchor="middle">步数</text>
       <text x="${right}" y="136" text-anchor="middle">${last}</text></svg><div id="winrate-current"></div>`;
     const svg = el.querySelector("svg");
-    svg.addEventListener("click", e => {
+    let scrubActive = false;
+    const scrubTo = e => {
       const box = svg.getBoundingClientRect();
       if (!box.width) return;
       const px = (e.clientX - box.left) * width / box.width;
       stopAutoPlay();
       showStep(Math.round((px - left) * last / Math.max(1, right - left)));
+    };
+    svg.addEventListener("pointerdown", e => {
+      scrubActive = true;
+      scrubTo(e);
     });
+    svg.addEventListener("pointermove", e => {
+      if (scrubActive) scrubTo(e);
+    });
+    svg.addEventListener("pointerup", () => { scrubActive = false; });
+    svg.addEventListener("pointercancel", () => { scrubActive = false; });
+    svg.addEventListener("contextmenu", e => e.preventDefault());
   }
 
   function updateReplayCurve(analysis) {
@@ -1000,6 +1072,12 @@
         updateReplayCurve(replayAnalysis[currentStep]);
       }
     });
+  });
+
+  document.addEventListener("pointerdown", e => {
+    if (!e.target?.closest?.(".chart-box svg")) {
+      hideActiveChartTooltip();
+    }
   });
 
   window.addEventListener("resize", () => renderCharts(latestChartMetrics));
