@@ -40,10 +40,26 @@ class ReplayBuffer:
         self.total_seen_samples = max(0, int(initial_seen_samples))
         self._initial_restore_done = (self.total_seen_samples == 0)
 
-    def load_from_dir(self, replay_dir: Path, max_shards: int = 400) -> int:
+    def load_from_dir(
+        self,
+        replay_dir: Path,
+        max_shards: int = 400,
+        max_iter: Optional[int] = None,
+    ) -> int:
         if not replay_dir.exists():
             return self.total_samples
         files = sorted(replay_dir.glob("iter_*.npz"))
+        if max_iter is not None:
+            filtered: List[Path] = []
+            for fp in files:
+                parts = fp.stem.split("_")
+                try:
+                    shard_it = int(parts[1]) if len(parts) >= 2 and parts[0] == "iter" else None
+                except ValueError:
+                    shard_it = None
+                if shard_it is None or shard_it <= max_iter:
+                    filtered.append(fp)
+            files = filtered
         if max_shards > 0 and len(files) > max_shards:
             files = files[-max_shards:]
 
@@ -52,33 +68,43 @@ class ReplayBuffer:
         self._initial_restore_done = True
         newly_loaded_shards = 0
         for fp in files:
-            key = str(fp.resolve())
+            try:
+                st = fp.stat()
+            except OSError:
+                continue
+            key = f"{fp.resolve()}:{st.st_mtime_ns}:{st.st_size}"
             if key in self.loaded_files:
                 continue
+            try:
+                with np.load(fp) as data:
+                    n = int(data["n"])
+                    m = int(data["values"].shape[0])
+                    rec = None
+                    if m > 0:
+                        rec = {
+                            "n": np.int32(n),
+                            "spatial": data["spatial"],
+                            "global_feats": data["global_feats"],
+                            "policies": data["policies"],
+                            "values": data["values"],
+                            "aux_targets": data["aux_targets"],
+                            "last_place_idx": data["last_place_idx"],
+                            "phases": data["phases"],
+                            "train_policy": data["train_policy"],
+                            "opp_move_idx": data["opp_move_idx"] if "opp_move_idx" in data else np.full((m,), -1, dtype=np.int32),
+                            "ownership": data["ownership"] if "ownership" in data else None,
+                        }
+            except Exception as exc:
+                print(f"[WARN] Skipping corrupted replay shard {fp.name}: {exc}")
+                continue
+            self.loaded_files.add(key)
             newly_loaded_shards += 1
-            with np.load(fp) as data:
-                n = int(data["n"])
-                m = int(data["values"].shape[0])
-                self.loaded_files.add(key)
-                if m == 0:
-                    continue
-                rec = {
-                    "n": np.int32(n),
-                    "spatial": data["spatial"],
-                    "global_feats": data["global_feats"],
-                    "policies": data["policies"],
-                    "values": data["values"],
-                    "aux_targets": data["aux_targets"],
-                    "last_place_idx": data["last_place_idx"],
-                    "phases": data["phases"],
-                    "train_policy": data["train_policy"],
-                    "opp_move_idx": data["opp_move_idx"] if "opp_move_idx" in data else np.full((m,), -1, dtype=np.int32),
-                    "ownership": data["ownership"] if "ownership" in data else None,
-                }
-                self.records.append(rec)
-                self.total_samples += m
-                if not restored_from_ckpt:
-                    self.total_seen_samples += m
+            if rec is None:
+                continue
+            self.records.append(rec)
+            self.total_samples += m
+            if not restored_from_ckpt:
+                self.total_seen_samples += m
 
         if was_empty and newly_loaded_shards > 2:
             # Resuming from existing replay shards: do not evict 45% of restored history.
@@ -250,13 +276,17 @@ def train_steps(
         scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
 
     t0 = time.perf_counter()
-    tot_loss = 0.0
-    tot_pol = 0.0
-    tot_val = 0.0
-    tot_aux = 0.0
+    tot_loss_t = torch.zeros((), device=device, dtype=torch.float32)
+    tot_pol_t = torch.zeros((), device=device, dtype=torch.float32)
+    tot_val_t = torch.zeros((), device=device, dtype=torch.float32)
+    tot_aux_t = torch.zeros((), device=device, dtype=torch.float32)
 
     for _ in range(num_steps):
         batch = buffer.sample_batch(batch_size=batch_size, rng=rng, augment_d4=True)
+        # Compute boolean flags on CPU before H2D to avoid per-step GPU->CPU syncs.
+        has_padding = bool((batch["board_mask"] < 0.5).any())
+        has_opp = bool((batch["opp_move_idx"] >= 0).any())
+
         spatial = batch["spatial"].to(device, non_blocking=True)
         board_mask = batch["board_mask"].to(device, non_blocking=True)
         global_feats = batch["global_feats"].to(device, non_blocking=True)
@@ -272,7 +302,7 @@ def train_steps(
         has_ownership = batch["has_ownership"].to(device, non_blocking=True)
 
         optimizer.zero_grad(set_to_none=True)
-        model_mask = None if bool((board_mask > 0.5).all()) else board_mask
+        model_mask = board_mask if has_padding else None
         with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=amp_enabled):
             out = model(
                 spatial,
@@ -315,8 +345,8 @@ def train_steps(
 
         # Opponent next-move policy auxiliary loss (dense tactical supervision)
         opp_logits = out["opp_place_logits"].float().masked_fill(~mask_flat, -1e9)
-        valid_opp = opp_move_idx >= 0
-        if bool(valid_opp.any()):
+        if has_opp:
+            valid_opp = opp_move_idx >= 0
             opp_pol_loss = F.cross_entropy(opp_logits[valid_opp], opp_move_idx[valid_opp])
         else:
             opp_pol_loss = opp_logits.sum() * 0.0
@@ -351,18 +381,18 @@ def train_steps(
         global_step += 1
         update_ema(ema_model, model, global_step)
 
-        tot_loss += float(loss.detach())
-        tot_pol += float(policy_loss.detach())
-        tot_val += float(value_loss.detach())
-        tot_aux += float(aux_loss.detach())
+        tot_loss_t += loss.detach()
+        tot_pol_t += policy_loss.detach()
+        tot_val_t += value_loss.detach()
+        tot_aux_t += aux_loss.detach()
 
     elapsed = max(1e-6, time.perf_counter() - t0)
     denom = max(1, num_steps)
     return {
-        "train_loss": tot_loss / denom,
-        "policy_loss": tot_pol / denom,
-        "value_loss": tot_val / denom,
-        "aux_loss": tot_aux / denom,
+        "train_loss": float(tot_loss_t.item()) / denom,
+        "policy_loss": float(tot_pol_t.item()) / denom,
+        "value_loss": float(tot_val_t.item()) / denom,
+        "aux_loss": float(tot_aux_t.item()) / denom,
         "train_sec": elapsed,
         "samples_per_sec": (num_steps * batch_size) / elapsed,
     }, global_step

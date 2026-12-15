@@ -1070,6 +1070,42 @@ class TestCppParity(unittest.TestCase):
             self.assertEqual(len(commit_posts), 1)
             self.assertEqual(len(ref_patches), 1)
 
+    def test_replay_buffer_corrupted_npz_max_iter_and_overwrite_reload(self) -> None:
+        from capture_gomoku.train import ReplayBuffer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rdir = Path(tmp)
+            n = 7
+
+            def write_shard(fname: str, m: int) -> None:
+                np.savez(
+                    rdir / fname,
+                    n=np.int32(n),
+                    spatial=np.zeros((m, 14, n, n), dtype=np.float16),
+                    global_feats=np.zeros((m, 24), dtype=np.float32),
+                    policies=np.zeros((m, n * n + NUM_LINE_ACTIONS), dtype=np.float16),
+                    values=np.zeros((m,), dtype=np.float32),
+                    aux_targets=np.zeros((m, 3), dtype=np.float32),
+                    last_place_idx=np.full((m,), -1, dtype=np.int32),
+                    phases=np.zeros((m,), dtype=np.int32),
+                    train_policy=np.ones((m,), dtype=np.uint8),
+                )
+
+            write_shard("iter_0001_n07.npz", 10)
+            write_shard("iter_0002_n07.npz", 12)
+            # Corrupted half-written shard must be skipped cleanly
+            (rdir / "iter_0003_n07.npz").write_bytes(b"corrupted-partial-zip")
+
+            buf = ReplayBuffer(max_samples=1000, min_window=100)
+            # Preload with max_iter=1 should skip iter_0002 and corrupted iter_0003
+            buf.load_from_dir(rdir, max_iter=1)
+            self.assertEqual(buf.total_samples, 10)
+
+            # Overwriting iter_0002 with new size must be loaded on subsequent call (and corrupted iter_0003 skipped)
+            write_shard("iter_0002_n07.npz", 15)
+            buf.load_from_dir(rdir)
+            self.assertEqual(buf.total_samples, 25)
+
 
 if __name__ == "__main__":
     unittest.main()

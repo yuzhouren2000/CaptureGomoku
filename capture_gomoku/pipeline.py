@@ -360,23 +360,6 @@ def run_pipeline(
     best_model.load_state_dict(best_ckpt["model"])
     best_model.eval()
 
-    anchors: List[Dict[str, object]] = _load_json_or(anchors_path, [])
-    if not anchors:
-        a1_file = "anchor_iter_0000.pt"
-        _atomic_torch_save({"model": ema_model.state_dict(), "preset": preset, "iteration": 0}, ckpt_dir / a1_file)
-        anchors = [{"iteration": 0, "elo": 0.0, "file": a1_file}]
-        _atomic_write_text(anchors_path, json.dumps(anchors, indent=2))
-
-    anchor_model = CaptureGomokuNet(preset=preset).to(device)
-    cur_anchor = anchors[-1]
-    anchor_file_path = ckpt_dir / str(cur_anchor["file"])
-    if anchor_file_path.exists():
-        a_ckpt = torch.load(anchor_file_path, map_location=device, weights_only=False)
-        anchor_model.load_state_dict(a_ckpt["model"])
-    else:
-        anchor_model.load_state_dict(best_model.state_dict())
-    anchor_model.eval()
-
     komi_stats = _load_json_or(
         komi_stats_path,
         {
@@ -397,6 +380,39 @@ def run_pipeline(
                     all_metrics.append(json.loads(line))
                 except Exception:
                     pass
+
+    anchors: List[Dict[str, object]] = _load_json_or(anchors_path, [])
+    if not anchors:
+        a1_file = "anchor_iter_0000.pt"
+        _atomic_torch_save({"model": ema_model.state_dict(), "preset": preset, "iteration": 0}, ckpt_dir / a1_file)
+        anchors = [{"iteration": 0, "elo": 0.0, "file": a1_file}]
+        _atomic_write_text(anchors_path, json.dumps(anchors, indent=2))
+
+    anchor_model = CaptureGomokuNet(preset=preset).to(device)
+    cur_anchor = anchors[-1]
+    anchor_file_path = ckpt_dir / str(cur_anchor["file"])
+    anchor_loaded = False
+    if anchor_file_path.exists():
+        try:
+            a_ckpt = torch.load(anchor_file_path, map_location=device, weights_only=False)
+            anchor_model.load_state_dict(a_ckpt["model"])
+            anchor_loaded = True
+        except Exception as exc:
+            print(f"[WARN] Corrupted anchor checkpoint {anchor_file_path}: {exc}")
+            anchor_file_path.unlink(missing_ok=True)
+    if not anchor_loaded:
+        # Fallback to best_model and align anchor Elo with latest recorded Elo to prevent drift.
+        anchor_model.load_state_dict(best_model.state_dict())
+        fallback_elo = next(
+            (float(m["elo_estimate"]) for m in reversed(all_metrics) if "elo_estimate" in m),
+            float(cur_anchor.get("elo", 0.0)),
+        )
+        fallback_iter = max(0, start_iter - 1)
+        fallback_file = f"anchor_iter_{fallback_iter:04d}.pt"
+        _atomic_torch_save({"model": best_model.state_dict(), "preset": preset, "iteration": fallback_iter}, ckpt_dir / fallback_file)
+        anchors.append({"iteration": fallback_iter, "elo": round(fallback_elo, 1), "file": fallback_file})
+        _atomic_write_text(anchors_path, json.dumps(anchors, indent=2))
+    anchor_model.eval()
 
     effective_cu_rate = float(cu_per_hour) if cu_per_hour is not None else estimate_cu_per_hour(device)
     gpu_label = torch.cuda.get_device_name(device) if device.type == "cuda" else "CPU"
@@ -438,7 +454,7 @@ def run_pipeline(
         initial_seen_samples=restored_seen_samples,
     )
     if start_iter > 1:
-        buffer.load_from_dir(replay_dir)
+        buffer.load_from_dir(replay_dir, max_iter=start_iter - 1)
 
     for it in range(start_iter, max_iters + 1):
         if max_cu > 0 and float(budget["cu_used"]) >= float(max_cu):

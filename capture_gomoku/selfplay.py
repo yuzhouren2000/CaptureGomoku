@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from collections import defaultdict
 from pathlib import Path
@@ -350,8 +351,9 @@ def generate_selfplay_iteration(
             tp = res["train_policy"]
             total_policy_samples += int(np.sum(tp))
             shard_path = out_dir / f"iter_{iteration:04d}_n{n:02d}.npz"
+            tmp_shard = shard_path.with_name(f".{shard_path.stem}.tmp.npz")
             np.savez_compressed(
-                shard_path,
+                tmp_shard,
                 n=np.int32(n),
                 spatial=res["spatial"].astype(np.float16),
                 global_feats=res["global_feats"].astype(np.float32),
@@ -364,6 +366,7 @@ def generate_selfplay_iteration(
                 opp_move_idx=res["opp_move_idx"].astype(np.int32),
                 ownership=res["ownership"].astype(np.int8),
             )
+            os.replace(tmp_shard, shard_path)
             shard_paths.append(str(shard_path))
 
     elapsed = max(1e-6, time.perf_counter() - t0)

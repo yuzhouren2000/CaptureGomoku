@@ -222,7 +222,7 @@ public:
                 visited_policy_mass += ch.prior;
             }
         }
-        float fpu_val = parent_q - fpu_reduction * std::sqrt(std::max(0.0f, visited_policy_mass));
+        float fpu_val = std::max(-1.0f, parent_q - fpu_reduction * std::sqrt(std::max(0.0f, visited_policy_mass)));
 
         if (use_forced_playouts && node_id == 0 && p.visits > 4) {
             int best_forced_id = -1;
@@ -231,7 +231,7 @@ public:
                 int cid = p.child_start + i;
                 const MCTSNode& ch = nodes[cid];
                 int n_eff = ch.visits + ch.virtual_loss;
-                if (ch.visits > 0) {
+                if (ch.visits > 0 && !ch.is_terminal) {
                     float n_forced = std::sqrt(2.0f * ch.prior * static_cast<float>(p.visits));
                     float deficit = n_forced - static_cast<float>(n_eff);
                     if (deficit > best_forced_deficit) {

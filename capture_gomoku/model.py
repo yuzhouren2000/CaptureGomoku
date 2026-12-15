@@ -82,7 +82,7 @@ class MaskedRMSNorm2d(nn.Module):
     def forward(self, x: torch.Tensor, mask: Optional[torch.Tensor] = None) -> torch.Tensor:
         x_f = x.float()
         rms = torch.rsqrt(x_f.pow(2).mean(dim=1, keepdim=True) + self.eps)
-        out = (x_f * rms).to(dtype=x.dtype) * self.weight
+        out = (x_f * rms * self.weight.float()).to(dtype=x.dtype)
         return out * mask if mask is not None else out
 
 

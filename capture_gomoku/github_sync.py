@@ -82,9 +82,16 @@ def upload_asset(
         if asset.get("name") == asset_name
     ]
     tmp_name = f"{asset_name}.uploading"
-    for asset in release.get("assets", []):  # type: ignore[union-attr]
-        if asset.get("name") == tmp_name:
-            del_url = f"https://api.github.com/repos/{repo}/releases/assets/{asset['id']}"
+    stale_tmp_ids = [
+        asset["id"]
+        for asset in release.get("assets", [])  # type: ignore[union-attr]
+        if asset.get("name") == tmp_name
+    ]
+    # Only pre-delete stale .uploading when a primary asset exists; otherwise keep it
+    # alive as fallback until the fresh upload succeeds.
+    if existing_ids:
+        for tid in stale_tmp_ids:
+            del_url = f"https://api.github.com/repos/{repo}/releases/assets/{tid}"
             _api_request(del_url, token, method="DELETE")
 
     target_upload_name = tmp_name if existing_ids else asset_name
@@ -124,6 +131,10 @@ def upload_asset(
         )
         if p_status not in (200, 201):
             raise RuntimeError(f"Rename uploaded asset {asset_name} failed ({p_status}): {p_body.decode('utf-8', 'ignore')}")
+    elif stale_tmp_ids:
+        for tid in stale_tmp_ids:
+            del_url = f"https://api.github.com/repos/{repo}/releases/assets/{tid}"
+            _api_request(del_url, token, method="DELETE")
 
 
 def download_asset(
@@ -314,11 +325,13 @@ def sync_upload_run(
         shards = shards[-max_replay_shards:]
     if shards:
         tar_path = run_dir / "replay_recent.tar.gz"
-        with tarfile.open(tar_path, "w:gz") as tf:
-            for sp in shards:
-                tf.add(sp, arcname=sp.name)
-        upload_asset(repo, release, tar_path, "replay_recent.tar.gz", token)
-        tar_path.unlink(missing_ok=True)
+        try:
+            with tarfile.open(tar_path, "w:gz") as tf:
+                for sp in shards:
+                    tf.add(sp, arcname=sp.name)
+            upload_asset(repo, release, tar_path, "replay_recent.tar.gz", token)
+        finally:
+            tar_path.unlink(missing_ok=True)
 
     log_branch = f"logs/{run_name}"
     _push_files_to_branch_atomic(
