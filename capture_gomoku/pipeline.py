@@ -218,6 +218,20 @@ def _score_to_elo(anchor_elo: float, score: float) -> float:
     return anchor_elo + 400.0 * math.log10(p / (1.0 - p))
 
 
+def _atomic_write_text(path: Path, content: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.tmp")
+    tmp.write_text(content, encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def _atomic_torch_save(obj: object, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.tmp")
+    torch.save(obj, tmp)
+    os.replace(tmp, path)
+
+
 def _load_json_or(path: Path, default):
     if path.exists():
         try:
@@ -306,8 +320,22 @@ def run_pipeline(
     start_iter = 1
     global_step = 0
     restored_seen_samples = 0
+    ckpt = None
     if latest_path.exists():
-        ckpt = torch.load(latest_path, map_location=device, weights_only=False)
+        try:
+            ckpt = torch.load(latest_path, map_location=device, weights_only=False)
+        except Exception as exc:
+            print(f"[WARN] Corrupted local checkpoint {latest_path}: {exc}")
+            latest_path.unlink(missing_ok=True)
+            if github_repo and gh_token:
+                if sync_restore_run(github_repo, run_name, run_dir, gh_token) and latest_path.exists():
+                    try:
+                        ckpt = torch.load(latest_path, map_location=device, weights_only=False)
+                        print(f"Recovered corrupted checkpoint from GitHub Release run-{run_name}")
+                    except Exception as exc2:
+                        print(f"[WARN] Restored checkpoint also unreadable: {exc2}")
+                        ckpt = None
+    if ckpt is not None:
         model.load_state_dict(ckpt["model"])
         ema_model.load_state_dict(ckpt["ema_model"])
         optimizer.load_state_dict(ckpt["optimizer"])
@@ -317,23 +345,27 @@ def run_pipeline(
         global_step = int(ckpt["global_step"])
         restored_seen_samples = int(ckpt.get("total_seen_samples", 0))
         print(f"Resumed from {latest_path} at iteration {start_iter} (global_step={global_step})")
-    if not best_path.exists():
-        torch.save(
-            {"model": ema_model.state_dict(), "preset": preset, "iteration": max(0, start_iter - 1)},
-            best_path,
-        )
 
     best_model = CaptureGomokuNet(preset=preset).to(device)
-    best_ckpt = torch.load(best_path, map_location=device, weights_only=False)
+    best_ckpt = None
+    if best_path.exists():
+        try:
+            best_ckpt = torch.load(best_path, map_location=device, weights_only=False)
+        except Exception as exc:
+            print(f"[WARN] Corrupted local best.pt ({exc}); re-initializing from ema_model.")
+            best_path.unlink(missing_ok=True)
+    if best_ckpt is None:
+        best_ckpt = {"model": ema_model.state_dict(), "preset": preset, "iteration": max(0, start_iter - 1)}
+        _atomic_torch_save(best_ckpt, best_path)
     best_model.load_state_dict(best_ckpt["model"])
     best_model.eval()
 
     anchors: List[Dict[str, object]] = _load_json_or(anchors_path, [])
     if not anchors:
         a1_file = "anchor_iter_0000.pt"
-        torch.save({"model": ema_model.state_dict(), "preset": preset, "iteration": 0}, ckpt_dir / a1_file)
+        _atomic_torch_save({"model": ema_model.state_dict(), "preset": preset, "iteration": 0}, ckpt_dir / a1_file)
         anchors = [{"iteration": 0, "elo": 0.0, "file": a1_file}]
-        anchors_path.write_text(json.dumps(anchors, indent=2), encoding="utf-8")
+        _atomic_write_text(anchors_path, json.dumps(anchors, indent=2))
 
     anchor_model = CaptureGomokuNet(preset=preset).to(device)
     cur_anchor = anchors[-1]
@@ -382,7 +414,7 @@ def run_pipeline(
     budget["max_cu"] = float(max_cu)
     budget["gpu_name"] = gpu_label
     budget["cu_per_hour"] = effective_cu_rate
-    budget_path.write_text(json.dumps(budget, indent=2), encoding="utf-8")
+    _atomic_write_text(budget_path, json.dumps(budget, indent=2))
 
     n_params = sum(p.numel() for p in model.parameters())
     print(
@@ -569,7 +601,7 @@ def run_pipeline(
             )
             record["vs_best_score"] = round(float(a_res["win_score"]), 4)
             if float(a_res["win_score"]) >= 0.55:
-                torch.save({"model": ema_model.state_dict(), "preset": preset, "iteration": it}, best_path)
+                _atomic_torch_save({"model": ema_model.state_dict(), "preset": preset, "iteration": it}, best_path)
                 best_model.load_state_dict(ema_model.state_dict())
                 record["promoted_best"] = True
             else:
@@ -596,30 +628,27 @@ def run_pipeline(
                 or (int(cur_anchor["iteration"]) == 0 and it >= 5 and anc_score >= 0.95)
             ):
                 new_a_file = f"anchor_iter_{it:04d}.pt"
-                torch.save({"model": ema_model.state_dict(), "preset": preset, "iteration": it}, ckpt_dir / new_a_file)
+                _atomic_torch_save({"model": ema_model.state_dict(), "preset": preset, "iteration": it}, ckpt_dir / new_a_file)
                 anchors.append({"iteration": it, "elo": round(est_elo, 1), "file": new_a_file})
-                anchors_path.write_text(json.dumps(anchors, indent=2), encoding="utf-8")
+                _atomic_write_text(anchors_path, json.dumps(anchors, indent=2))
                 anchor_model.load_state_dict(ema_model.state_dict())
 
             komi_probe = evaluate_opening_komi(ema_model, device, num_sims=32 if active_stage == "smoke" else 96)
-            (run_dir / "opening_komi_probe.json").write_text(
-                json.dumps(komi_probe, indent=2, ensure_ascii=False), encoding="utf-8"
-            )
-            (dash_dir / "opening_komi.json").write_text(
-                json.dumps(komi_probe, indent=2, ensure_ascii=False), encoding="utf-8"
-            )
+            komi_probe_json = json.dumps(komi_probe, indent=2, ensure_ascii=False)
+            _atomic_write_text(run_dir / "opening_komi_probe.json", komi_probe_json)
+            _atomic_write_text(dash_dir / "opening_komi.json", komi_probe_json)
 
         iter_sec = time.perf_counter() - t_iter
         iter_cu = (iter_sec / 3600.0) * effective_cu_rate
         budget["cu_used"] = round(float(budget["cu_used"]) + iter_cu, 4)
-        budget_path.write_text(json.dumps(budget, indent=2), encoding="utf-8")
+        _atomic_write_text(budget_path, json.dumps(budget, indent=2))
 
         record["iter_total_sec"] = round(iter_sec, 2)
         record["iter_cu"] = round(iter_cu, 4)
         record["cu_used"] = round(float(budget["cu_used"]), 3)
         record["max_cu"] = round(float(max_cu), 2)
 
-        torch.save(
+        _atomic_torch_save(
             {
                 "iteration": it,
                 "global_step": global_step,
@@ -637,15 +666,13 @@ def run_pipeline(
             f.write(json.dumps(record, ensure_ascii=False) + "\n")
         all_metrics.append(record)
 
-        # Write dashboard_data bundle
-        komi_stats_path.write_text(json.dumps(komi_stats, indent=2, ensure_ascii=False), encoding="utf-8")
-        games_json_path.write_text(json.dumps(rolling_games, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-        (dash_dir / "metrics.json").write_text(json.dumps(all_metrics, ensure_ascii=False), encoding="utf-8")
+        # Write dashboard_data bundle atomically
+        _atomic_write_text(komi_stats_path, json.dumps(komi_stats, indent=2, ensure_ascii=False))
+        _atomic_write_text(games_json_path, json.dumps(rolling_games, ensure_ascii=False, separators=(",", ":")))
+        _atomic_write_text(dash_dir / "metrics.json", json.dumps(all_metrics, ensure_ascii=False))
         if not (dash_dir / "opening_komi.json").exists():
             komi_probe = evaluate_opening_komi(ema_model, device, num_sims=32 if active_stage == "smoke" else 96)
-            (dash_dir / "opening_komi.json").write_text(
-                json.dumps(komi_probe, indent=2, ensure_ascii=False), encoding="utf-8"
-            )
+            _atomic_write_text(dash_dir / "opening_komi.json", json.dumps(komi_probe, indent=2, ensure_ascii=False))
 
         latest_elo = next((m["elo_estimate"] for m in reversed(all_metrics) if "elo_estimate" in m), 0.0)
         latest_heur = next((m["vs_heur_score"] for m in reversed(all_metrics) if "vs_heur_score" in m), None)
@@ -672,7 +699,7 @@ def run_pipeline(
             "gpu_name": gpu_label,
             "updated_at": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC"),
         }
-        (dash_dir / "summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+        _atomic_write_text(dash_dir / "summary.json", json.dumps(summary, indent=2, ensure_ascii=False))
 
         print(
             f"[Iter {it:03d} | {active_stage}] evals/s={record['sp_evals_per_sec']} | "

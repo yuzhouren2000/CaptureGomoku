@@ -421,6 +421,17 @@ class TestMCTSAndPipeline(unittest.TestCase):
         for s, c in counts.items():
             self.assertGreaterEqual(c, 2, f"Board size {s} appeared only {c} times")
         self.assertLessEqual(max_gap, 4)
+        # Active sizes in a single iteration must split num_games evenly (no w^2 double-weighting)
+        for it in range(1, 5):
+            buckets = sample_game_configs(
+                num_games=192,
+                seed=100 + it,
+                allowed_sizes=[7, 8, 9, 10, 11, 12, 13, 14, 15],
+                sizes_per_iter=2,
+                iteration=it,
+            )
+            self.assertEqual(len(buckets), 2)
+            self.assertEqual(sorted(len(v) for v in buckets.values()), [96, 96])
 
     def test_adaptive_train_steps_and_start_cu_stages(self) -> None:
         self.assertEqual(
@@ -1002,6 +1013,62 @@ class TestCppParity(unittest.TestCase):
         a, _, _ = search_move(st, tracking_eval, num_sims=24, parallel_leaves=4, add_noise=False, temperature=0.0, seed=11)
         self.assertEqual(a, 24)
         self.assertGreater(sum(eval_calls), 0)
+
+    def test_github_sync_uploading_fallback_and_atomic_commit(self) -> None:
+        from unittest import mock
+        from capture_gomoku import github_sync as gs
+
+        # 1. download_asset should fall back to <asset>.uploading when rename was interrupted
+        release = {"assets": [{"id": 999, "name": "latest.pt.uploading"}]}
+
+        class _FakeResp:
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def read(self):
+                return b"checkpoint-bytes"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "latest.pt"
+            with mock.patch("urllib.request.urlopen", return_value=_FakeResp()) as m_open:
+                ok = gs.download_asset("owner/repo", release, "latest.pt", dest, "tok")
+            self.assertTrue(ok)
+            self.assertEqual(dest.read_bytes(), b"checkpoint-bytes")
+            self.assertIn("/assets/999", m_open.call_args[0][0].full_url)
+
+            # 2. _push_files_to_branch_atomic should bundle multiple files into 1 commit + 1 ref PATCH
+            f1 = Path(tmp) / "a.json"
+            f2 = Path(tmp) / "b.json"
+            f1.write_text('{"a": 1}', encoding="utf-8")
+            f2.write_text('{"b": 2}', encoding="utf-8")
+            calls = []
+
+            def fake_api(url, token, method="GET", json_body=None, raw_bytes=None, content_type=None, timeout=120):
+                calls.append((method, url))
+                if method == "GET" and "/git/ref/heads/" in url:
+                    return 200, json.dumps({"object": {"sha": "head123"}}).encode()
+                if method == "POST" and "/git/blobs" in url:
+                    return 201, json.dumps({"sha": f"blob_{len(calls)}"}).encode()
+                if method == "GET" and "/git/commits/head123" in url:
+                    return 200, json.dumps({"tree": {"sha": "tree000"}}).encode()
+                if method == "POST" and "/git/trees" in url:
+                    self.assertEqual(len(json_body["tree"]), 2)
+                    return 201, json.dumps({"sha": "tree111"}).encode()
+                if method == "POST" and "/git/commits" in url:
+                    return 201, json.dumps({"sha": "commit222"}).encode()
+                if method == "PATCH" and "/git/refs/heads/" in url:
+                    return 200, b"{}"
+                raise AssertionError(f"Unexpected API call: {method} {url}")
+
+            with mock.patch.object(gs, "_api_request", side_effect=fake_api):
+                gs._push_files_to_branch_atomic(
+                    "owner/repo", "gh-pages", [("data/a.json", f1), ("data/b.json", f2)], "tok", "batch update"
+                )
+            commit_posts = [c for c in calls if c[0] == "POST" and "/git/commits" in c[1]]
+            ref_patches = [c for c in calls if c[0] == "PATCH" and "/git/refs/heads/" in c[1]]
+            self.assertEqual(len(commit_posts), 1)
+            self.assertEqual(len(ref_patches), 1)
 
 
 if __name__ == "__main__":

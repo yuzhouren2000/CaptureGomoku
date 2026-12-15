@@ -65,7 +65,10 @@ def _build_infer_runner(
         torch.backends.cudnn.benchmark = True
 
     infer_dtype = get_optimal_amp_dtype(device) if use_amp else torch.float32
-    infer_model = copy.deepcopy(model).to(device=device, dtype=infer_dtype).eval()
+    amp_enabled = bool(use_amp and device.type == "cuda" and infer_dtype in (torch.float16, torch.bfloat16))
+    # Keep weights in FP32 and rely on torch.amp.autocast so inference matches training numerics
+    # and avoids pure-FP16 overflow in SwiGLU / deep residual sums on T4 (SM 7.5).
+    infer_model = copy.deepcopy(model).to(device=device, dtype=torch.float32).eval()
 
     forward_fn = infer_model.infer_mcts
     use_cg_mark = False
@@ -79,7 +82,7 @@ def _build_infer_runner(
             use_cg_mark = False
 
     pad_batches = (compile_mode in ("default", "reduce-overhead")) and (device.type == "cuda")
-    return infer_dtype, forward_fn, use_cg_mark, pad_batches
+    return infer_dtype, amp_enabled, forward_fn, use_cg_mark, pad_batches
 
 
 def make_async_nn_eval(
@@ -90,7 +93,7 @@ def make_async_nn_eval(
     score_utility_weight: float = 0.15,
 ) -> Tuple[EvalFn, Optional[LaunchFn], Optional[FinishFn]]:
     """Create both synchronous `eval_fn` and non-blocking `(launch_fn, finish_fn)` for double-buffering."""
-    infer_dtype, forward_fn, use_cg_mark, pad_batches = _build_infer_runner(
+    infer_dtype, amp_enabled, forward_fn, use_cg_mark, pad_batches = _build_infer_runner(
         model, device, use_amp=use_amp, compile_mode=compile_mode
     )
 
@@ -109,15 +112,15 @@ def make_async_nn_eval(
         ph_t = torch.from_numpy(np.ascontiguousarray(ph_np))
         lp_t = torch.from_numpy(np.ascontiguousarray(lp_np))
 
-        sp_t = sp_t.to(device=device, dtype=infer_dtype)
-        gf_t = gf_t.to(device=device, dtype=infer_dtype)
+        sp_t = sp_t.to(device=device, dtype=torch.float32)
+        gf_t = gf_t.to(device=device, dtype=torch.float32)
         ph_t = ph_t.to(device=device, dtype=torch.long)
         lp_t = lp_t.to(device=device, dtype=torch.long)
 
         if target_b > b:
             pad_n = target_b - b
-            sp_in = torch.cat([sp_t, torch.zeros((pad_n, NUM_SPATIAL_CHANNELS, n, n), device=device, dtype=infer_dtype)], dim=0)
-            gf_in = torch.cat([gf_t, torch.zeros((pad_n, NUM_GLOBAL_FEATURES), device=device, dtype=infer_dtype)], dim=0)
+            sp_in = torch.cat([sp_t, torch.zeros((pad_n, NUM_SPATIAL_CHANNELS, n, n), device=device, dtype=torch.float32)], dim=0)
+            gf_in = torch.cat([gf_t, torch.zeros((pad_n, NUM_GLOBAL_FEATURES), device=device, dtype=torch.float32)], dim=0)
             ph_in = torch.cat([ph_t, torch.zeros((pad_n,), device=device, dtype=torch.long)], dim=0)
             lp_in = torch.cat([lp_t, torch.full((pad_n,), -1, device=device, dtype=torch.long)], dim=0)
         else:
@@ -126,7 +129,8 @@ def make_async_nn_eval(
         if use_cg_mark and hasattr(torch, "compiler") and hasattr(torch.compiler, "cudagraph_mark_step_begin"):
             torch.compiler.cudagraph_mark_step_begin()
 
-        logits, values = forward_fn(sp_in, gf_in, ph_in, lp_in, score_utility_weight=score_utility_weight)
+        with torch.amp.autocast(device_type=device.type, dtype=infer_dtype, enabled=amp_enabled):
+            logits, values = forward_fn(sp_in, gf_in, ph_in, lp_in, score_utility_weight=score_utility_weight)
         if use_cg_mark:
             logits = logits[:b].clone()
             values = values[:b].clone()

@@ -6,10 +6,11 @@ import base64
 import json
 import tarfile
 import urllib.error
+import os
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 
 def _api_request(
@@ -132,12 +133,19 @@ def download_asset(
     dest_path: Path,
     token: str,
 ) -> bool:
-    """Download an asset from a release dict if present."""
+    """Download an asset from a release dict if present (with .uploading fallback)."""
     asset_id = None
+    fallback_id = None
+    fallback_name = f"{asset_name}.uploading"
     for asset in release.get("assets", []):  # type: ignore[union-attr]
-        if asset.get("name") == asset_name:
+        name = asset.get("name")
+        if name == asset_name:
             asset_id = asset["id"]
             break
+        if name == fallback_name and fallback_id is None:
+            fallback_id = asset["id"]
+    if asset_id is None:
+        asset_id = fallback_id
     if asset_id is None:
         return False
 
@@ -151,65 +159,115 @@ def download_asset(
     req = urllib.request.Request(url, headers=headers, method="GET")
     with urllib.request.urlopen(req, timeout=300) as resp:
         dest_path.parent.mkdir(parents=True, exist_ok=True)
-        dest_path.write_bytes(resp.read())
+        tmp = dest_path.with_name(f"{dest_path.name}.tmp")
+        tmp.write_bytes(resp.read())
+        os.replace(tmp, dest_path)
     return True
 
 
-def _push_log_file_to_branch(
+def _ensure_branch_head_sha(repo: str, branch: str, token: str) -> str:
+    """Return HEAD commit SHA of `branch`, creating the branch from default_branch if missing."""
+    ref_url = f"https://api.github.com/repos/{repo}/git/ref/heads/{urllib.parse.quote(branch, safe='')}"
+    status, body = _api_request(ref_url, token, method="GET")
+    if status == 200:
+        return str(json.loads(body.decode("utf-8"))["object"]["sha"])
+    if status != 404:
+        raise RuntimeError(f"Get ref {branch} failed ({status}): {body.decode('utf-8', 'ignore')}")
+
+    repo_info_status, repo_info_body = _api_request(f"https://api.github.com/repos/{repo}", token, method="GET")
+    if repo_info_status != 200:
+        raise RuntimeError(f"Get repo {repo} failed ({repo_info_status}): {repo_info_body.decode('utf-8', 'ignore')}")
+    default_br = json.loads(repo_info_body.decode("utf-8")).get("default_branch", "main")
+    base_st, base_body = _api_request(
+        f"https://api.github.com/repos/{repo}/git/ref/heads/{urllib.parse.quote(default_br, safe='')}",
+        token,
+        method="GET",
+    )
+    if base_st != 200:
+        raise RuntimeError(f"Get default branch {default_br} failed ({base_st}): {base_body.decode('utf-8', 'ignore')}")
+    base_sha = str(json.loads(base_body.decode("utf-8"))["object"]["sha"])
+    create_st, create_body = _api_request(
+        f"https://api.github.com/repos/{repo}/git/refs",
+        token,
+        method="POST",
+        json_body={"ref": f"refs/heads/{branch}", "sha": base_sha},
+    )
+    if create_st not in (200, 201, 422):
+        raise RuntimeError(f"Create branch {branch} failed ({create_st}): {create_body.decode('utf-8', 'ignore')}")
+    return base_sha
+
+
+def _push_files_to_branch_atomic(
     repo: str,
     branch: str,
-    repo_rel_path: str,
-    file_path: Path,
+    files: List[Tuple[str, Path]],
     token: str,
     message: str,
 ) -> None:
-    """Upsert a small text log file on branch `branch` via GitHub Contents API."""
-    if not file_path.exists():
+    """Commit multiple files to `branch` in a single atomic commit via GitHub Git Data API."""
+    existing_files = [(rel_path, fpath) for rel_path, fpath in files if fpath.exists()]
+    if not existing_files:
         return
-    # Ensure branch exists (create from default branch HEAD if missing)
-    ref_url = f"https://api.github.com/repos/{repo}/git/ref/heads/{urllib.parse.quote(branch, safe='')}"
-    status, body = _api_request(ref_url, token, method="GET")
-    if status == 404:
-        repo_info_status, repo_info_body = _api_request(f"https://api.github.com/repos/{repo}", token, method="GET")
-        if repo_info_status != 200:
-            return
-        default_br = json.loads(repo_info_body.decode("utf-8")).get("default_branch", "main")
-        base_st, base_body = _api_request(
-            f"https://api.github.com/repos/{repo}/git/ref/heads/{urllib.parse.quote(default_br, safe='')}",
+
+    # Upload blobs once (content-addressed, safe across ref-update retry)
+    tree_entries: List[Dict[str, str]] = []
+    for rel_path, fpath in existing_files:
+        b_status, b_body = _api_request(
+            f"https://api.github.com/repos/{repo}/git/blobs",
+            token,
+            method="POST",
+            json_body={
+                "content": base64.b64encode(fpath.read_bytes()).decode("ascii"),
+                "encoding": "base64",
+            },
+        )
+        if b_status not in (200, 201):
+            raise RuntimeError(f"Create blob for {rel_path} failed ({b_status}): {b_body.decode('utf-8', 'ignore')}")
+        blob_sha = str(json.loads(b_body.decode("utf-8"))["sha"])
+        tree_entries.append({"path": rel_path, "mode": "100644", "type": "blob", "sha": blob_sha})
+
+    for attempt in range(2):
+        head_sha = _ensure_branch_head_sha(repo, branch, token)
+        c_status, c_body = _api_request(
+            f"https://api.github.com/repos/{repo}/git/commits/{head_sha}",
             token,
             method="GET",
         )
-        if base_st != 200:
-            return
-        base_sha = json.loads(base_body.decode("utf-8"))["object"]["sha"]
-        _api_request(
-            f"https://api.github.com/repos/{repo}/git/refs",
+        if c_status != 200:
+            raise RuntimeError(f"Get commit {head_sha} failed ({c_status}): {c_body.decode('utf-8', 'ignore')}")
+        base_tree_sha = str(json.loads(c_body.decode("utf-8"))["tree"]["sha"])
+
+        t_status, t_body = _api_request(
+            f"https://api.github.com/repos/{repo}/git/trees",
             token,
             method="POST",
-            json_body={"ref": f"refs/heads/{branch}", "sha": base_sha},
+            json_body={"base_tree": base_tree_sha, "tree": tree_entries},
         )
+        if t_status not in (200, 201):
+            raise RuntimeError(f"Create tree on {branch} failed ({t_status}): {t_body.decode('utf-8', 'ignore')}")
+        new_tree_sha = str(json.loads(t_body.decode("utf-8"))["sha"])
 
-    contents_url = (
-        f"https://api.github.com/repos/{repo}/contents/{urllib.parse.quote(repo_rel_path)}"
-        f"?ref={urllib.parse.quote(branch, safe='')}"
-    )
-    get_st, get_body = _api_request(contents_url, token, method="GET")
-    existing_sha = json.loads(get_body.decode("utf-8")).get("sha") if get_st == 200 else None
-
-    payload: Dict[str, object] = {
-        "message": message,
-        "content": base64.b64encode(file_path.read_bytes()).decode("ascii"),
-        "branch": branch,
-    }
-    if existing_sha:
-        payload["sha"] = existing_sha
-
-    put_url = f"https://api.github.com/repos/{repo}/contents/{urllib.parse.quote(repo_rel_path)}"
-    status, body = _api_request(put_url, token, method="PUT", json_body=payload)
-    if status not in (200, 201):
-        raise RuntimeError(
-            f"Push {repo_rel_path} to {branch} failed ({status}): {body.decode('utf-8', 'ignore')}"
+        nc_status, nc_body = _api_request(
+            f"https://api.github.com/repos/{repo}/git/commits",
+            token,
+            method="POST",
+            json_body={"message": message, "tree": new_tree_sha, "parents": [head_sha]},
         )
+        if nc_status not in (200, 201):
+            raise RuntimeError(f"Create commit on {branch} failed ({nc_status}): {nc_body.decode('utf-8', 'ignore')}")
+        new_commit_sha = str(json.loads(nc_body.decode("utf-8"))["sha"])
+
+        u_status, u_body = _api_request(
+            f"https://api.github.com/repos/{repo}/git/refs/heads/{urllib.parse.quote(branch, safe='')}",
+            token,
+            method="PATCH",
+            json_body={"sha": new_commit_sha, "force": False},
+        )
+        if u_status in (200, 201):
+            return
+        if u_status == 422 and attempt == 0:
+            continue
+        raise RuntimeError(f"Update ref {branch} failed ({u_status}): {u_body.decode('utf-8', 'ignore')}")
 
 
 def sync_upload_run(
@@ -263,25 +321,31 @@ def sync_upload_run(
         tar_path.unlink(missing_ok=True)
 
     log_branch = f"logs/{run_name}"
-    _push_log_file_to_branch(
-        repo, log_branch, f"runs/{run_name}/metrics.jsonl", run_dir / "metrics.jsonl", token,
-        f"Update metrics for {run_name}",
-    )
-    _push_log_file_to_branch(
-        repo, log_branch, f"runs/{run_name}/opening_komi_probe.json", run_dir / "opening_komi_probe.json", token,
-        f"Update komi probe for {run_name}",
+    _push_files_to_branch_atomic(
+        repo,
+        log_branch,
+        [
+            (f"runs/{run_name}/metrics.jsonl", run_dir / "metrics.jsonl"),
+            (f"runs/{run_name}/opening_komi_probe.json", run_dir / "opening_komi_probe.json"),
+        ],
+        token,
+        f"Update logs for {run_name}",
     )
 
     dash_repo = dashboard_repo.strip() if dashboard_repo.strip() else repo
     dash_dir = run_dir / "dashboard_data"
     if dash_dir.exists():
-        for fname in ("summary.json", "metrics.json", "opening_komi.json", "games.json", "komi_stats.json"):
-            fpath = dash_dir / fname
-            if fpath.exists():
-                _push_log_file_to_branch(
-                    dash_repo, "gh-pages", f"data/{fname}", fpath, token,
-                    f"Update dashboard data/{fname} ({run_name})",
-                )
+        dash_files = [
+            (f"data/{fname}", dash_dir / fname)
+            for fname in ("summary.json", "metrics.json", "opening_komi.json", "games.json", "komi_stats.json")
+        ]
+        _push_files_to_branch_atomic(
+            dash_repo,
+            "gh-pages",
+            dash_files,
+            token,
+            f"Update dashboard data ({run_name})",
+        )
 
 
 def sync_restore_run(

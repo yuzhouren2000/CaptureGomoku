@@ -178,19 +178,20 @@ def sample_game_configs(
         weights = np.array([wmap.get(s, 1.0) for s in sizes], dtype=np.float64)
     weights /= weights.sum()
 
+    buckets: Dict[int, List[Tuple[int, int]]] = defaultdict(list)
     if sizes_per_iter is not None and 0 < sizes_per_iter < len(sizes):
         if iteration is not None:
             active_sizes = _select_balanced_sizes(sizes, wmap, int(sizes_per_iter), int(iteration))
         else:
-            active_sizes = list(rng.choice(sizes, size=sizes_per_iter, replace=False, p=weights))
-        active_w = np.array([wmap.get(int(s), 1.0) for s in active_sizes], dtype=np.float64)
-        active_w /= active_w.sum()
+            active_sizes = [int(x) for x in rng.choice(sizes, size=sizes_per_iter, replace=False, p=weights)]
+        # active_sizes already reflects size_weights across cycles; split num_games evenly
+        # so total proportions stay ~w (not w^2) and each bucket fills GPU concurrency.
+        base_g, rem_g = divmod(int(num_games), len(active_sizes))
+        chosen_sizes: List[int] = []
+        for idx_s, sz in enumerate(active_sizes):
+            chosen_sizes.extend([int(sz)] * (base_g + (1 if idx_s < rem_g else 0)))
     else:
-        active_sizes = sizes
-        active_w = weights
-
-    buckets: Dict[int, List[Tuple[int, int]]] = defaultdict(list)
-    chosen_sizes = rng.choice(active_sizes, size=num_games, p=active_w)
+        chosen_sizes = [int(x) for x in rng.choice(sizes, size=num_games, p=weights)]
 
     for s in chosen_sizes:
         n = int(s)
