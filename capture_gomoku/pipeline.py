@@ -181,7 +181,7 @@ def resolve_active_stage(
     mode: str,
     iteration: int,
     cu_used: float = 0.0,
-    max_cu: float = 48.0,
+    max_cu: float = 30.0,
     start_cu: float = 0.0,
 ) -> str:
     if mode == "auto":
@@ -263,7 +263,7 @@ def run_pipeline(
     dashboard_repo: str = "",
     sync_every: int = 2,
     max_replay_shards: int = 80,
-    max_cu: float = 48.0,
+    max_cu: float = 30.0,
     cu_per_hour: Optional[float] = None,
     init_cu_used: float = 0.0,
 ) -> Path:
@@ -795,7 +795,7 @@ def main() -> None:
     parser.add_argument("--max-replay-shards", type=int, default=80)
     parser.add_argument("--compile-mode", type=str, default=None, choices=["none", "default", "reduce-overhead"])
     parser.add_argument("--no-async", action="store_true")
-    parser.add_argument("--max-cu", type=float, default=48.0, help="Hard CU budget cap (0 to disable)")
+    parser.add_argument("--max-cu", type=float, default=30.0, help="Hard CU budget cap (0 to disable)")
     parser.add_argument("--cu-per-hour", type=float, default=None, help="Override estimated CU/hr burn rate")
     parser.add_argument("--init-cu-used", type=float, default=0.0, help="Initial spent CU if budget.json missing")
     args = parser.parse_args()
