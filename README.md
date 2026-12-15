@@ -9,7 +9,7 @@ AlphaZero / KataGo-style AI for CaptureGomoku (variable square boards `7x7..15x1
 
 ## Replay analysis
 
-New self-play replays record MCTS results before each action in `analysis`, aligned with `moves`. A search entry is `[black_win_rate, [[action, visits, win_rate], ...]]`, with up to three visited actions ranked by visit count. Candidate rates use the current player's perspective. The chart plots Black's and White's complementary estimates on one axis. Rates are tenths of a percent, derived from the search score (a draw counts as half a win). Forced moves without search are `null`; older games have no `analysis` field.
+New self-play replays record MCTS results before each action in `analysis`, aligned with `moves`. A search entry is `[black_win_rate, [[action, visits, win_rate], ...], current_win_rate]`, with up to three visited actions ranked by visit count. Candidate rates and `current_win_rate` use the searching player's perspective. The chart plots Black's estimate only on Black turns and White's estimate only on White turns on the left axis, and overlays actual/predicted final stone difference (`pred_diff`, tenths of a stone, Black − White) or predicted remaining plies (`pred_rem`) on the right axis. Rates are tenths of a percent, derived from the search score (a draw counts as half a win). Forced moves without search are `null`; older games have no `analysis` or prediction fields, and the previous two-value entry format remains readable.
 
 ## Quick Verification
 ```bash

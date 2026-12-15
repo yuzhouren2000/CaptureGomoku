@@ -16,8 +16,10 @@
       </div>
     </div>
     <div class="header-meta">
+      <span id="run-pill" class="pill pill-run">main_v3</span>
       <span id="stage-pill" class="pill pill-stage">等待数据</span>
       <span id="preset-pill" class="pill pill-muted">main</span>
+      <span id="gpu-pill" class="pill pill-muted">--</span>
       <span id="updated-at" class="meta-time">--</span>
       <label class="auto-refresh">
         <input type="checkbox" id="auto-refresh-chk" checked />
@@ -45,9 +47,9 @@
         <div class="kpi-sub" id="kpi-gpm">-- games/min</div>
       </div>
       <div class="kpi-card">
-        <div class="kpi-label">当前 Loss (Policy / Value)</div>
+        <div class="kpi-label">当前 Loss (Policy / Value / Aux)</div>
         <div class="kpi-value" id="kpi-loss">--</div>
-        <div class="kpi-sub" id="kpi-loss-sub">pol -- / val --</div>
+        <div class="kpi-sub" id="kpi-loss-sub">pol -- / val -- / aux --</div>
       </div>
       <div class="kpi-card">
         <div class="kpi-label">局均连五收子 / 历史最高连击</div>
@@ -77,10 +79,11 @@
             <span class="leg-item"><i style="background:#f472b6"></i>总损失 Total</span>
             <span class="leg-item"><i style="background:#818cf8"></i>策略 Policy</span>
             <span class="leg-item"><i style="background:#2dd4bf"></i>价值 Value</span>
+            <span class="leg-item"><i style="background:#fbbf24"></i>辅助 Aux</span>
           </div>
         </div>
         <div id="chart-loss" class="chart-box" aria-describedby="loss-note"></div>
-        <p id="loss-note" class="chart-note">每轮梯度更新的平均损失。Total = Policy + 0.75 × Value + Aux，其中 Aux 为辅助任务损失。</p>
+        <p id="loss-note" class="chart-note">每轮梯度更新的平均损失。Total = Policy + 0.75 × Value + Aux；Aux 包含终局子差、剩余步数、TD(λ) 估值、对手落子策略与未来空间归属 5 项辅助损失。</p>
       </div>
 
       <div class="panel performance-panel">
@@ -134,6 +137,10 @@
       <div class="panel">
         <div class="panel-header">
           <h2>真实自博弈统计 & 终局方式分布</h2>
+          <div class="seg-group" role="tablist" aria-label="统计视图">
+            <button type="button" class="seg-btn active" id="stats-tab-buckets" data-stats-mode="buckets">尺寸×贴子分桶</button>
+            <button type="button" class="seg-btn" id="stats-tab-recent" data-stats-mode="recent">最近 10 轮</button>
+          </div>
           <span class="panel-tag" id="term-total-tag">累计 0 局</span>
         </div>
         <p id="term-note" class="chart-note">条形长度表示该终局方式占累计自博弈局数的比例，右侧显示局数与占比（%）。</p>
@@ -199,7 +206,14 @@
           <section class="replay-analysis" aria-labelledby="candidate-title">
             <h3 id="candidate-title">MCTS 候选动作</h3>
             <div id="candidate-list" class="candidate-list">暂无棋谱数据</div>
-            <h3>双方估计胜率</h3>
+            <div class="replay-curve-header">
+              <h3>分回合胜率与模型预测</h3>
+              <div class="seg-group" role="group" aria-label="右轴叠加预测">
+                <button type="button" class="seg-btn active" data-overlay="diff">子差</button>
+                <button type="button" class="seg-btn" data-overlay="rem">预测剩步</button>
+                <button type="button" class="seg-btn" data-overlay="none">仅胜率</button>
+              </div>
+            </div>
             <div id="replay-winrate" class="replay-winrate">暂无棋谱数据</div>
           </section>
           <div class="move-log" id="move-log"></div>

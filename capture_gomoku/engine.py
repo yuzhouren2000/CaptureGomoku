@@ -601,7 +601,7 @@ def run_selfplay_bucket(
                                 key=lambda ch: (-ch.visits, ch.action))[:3]
             ep_analysis.append((win_rate_from_q(root_q * state.to_play), [
                 (ch.action, ch.visits, win_rate_from_q(ch.value_sum / ch.visits)) for ch in candidates
-            ]) if tree.root.visits > 0 else None)
+            ], win_rate_from_q(root_q)) if tree.root.visits > 0 else None)
             ep_moves.append(int(action))
             state.step(action)
 

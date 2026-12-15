@@ -36,6 +36,7 @@ struct CandidateAnalysis {
 struct MoveAnalysis {
     bool available = false;
     int black_win_rate = 0;
+    int current_win_rate = 0;
     std::vector<CandidateAnalysis> candidates;
 };
 
@@ -178,7 +179,7 @@ py::dict run_batched_selfplay(
             for (const CandidateAnalysis& child : move.candidates) {
                 candidates.append(py::make_tuple(child.action, child.visits, child.win_rate));
             }
-            analysis.append(py::make_tuple(move.black_win_rate, candidates));
+            analysis.append(py::make_tuple(move.black_win_rate, candidates, move.current_win_rate));
         }
         replay["analysis"] = analysis;
         return replay;
@@ -466,6 +467,7 @@ py::dict run_batched_selfplay(
                     analysis.available = true;
                     const float root_q = static_cast<float>(root.value_sum / root.visits);
                     analysis.black_win_rate = win_rate_from_q(root_q * sl.state.to_play);
+                    analysis.current_win_rate = win_rate_from_q(root_q);
                     for (int i = 0; i < root.num_children; ++i) {
                         const MCTSNode& child = sl.tree.nodes[root.child_start + i];
                         if (child.visits > 0) {

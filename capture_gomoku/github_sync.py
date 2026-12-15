@@ -340,14 +340,14 @@ def sync_upload_run(
         if name in cacheable_names:
             sync_state[name] = sig
 
-    # Prune superseded historical anchor_iter_*.pt assets from the Release to prevent unbounded bloat
+    # Prune superseded historical anchor_iter_*.pt (and stray .uploading) assets to prevent unbounded bloat
     if latest_anchor_name:
         for asset in release.get("assets", []):  # type: ignore[union-attr]
             aname = str(asset.get("name", ""))
-            if (
-                aname.startswith("anchor_iter_")
-                and aname.endswith(".pt")
-                and aname != latest_anchor_name
+            is_anchor_pt = aname.startswith("anchor_iter_") and aname.endswith(".pt")
+            is_anchor_tmp = aname.startswith("anchor_iter_") and aname.endswith(".pt.uploading")
+            if (is_anchor_pt and aname != latest_anchor_name) or (
+                is_anchor_tmp and aname != f"{latest_anchor_name}.uploading"
             ):
                 del_url = f"https://api.github.com/repos/{repo}/releases/assets/{asset['id']}"
                 _api_request(del_url, token, method="DELETE")

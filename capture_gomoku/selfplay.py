@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 import time
 from collections import defaultdict
@@ -10,10 +11,11 @@ from typing import Dict, List, Optional, Tuple
 import numpy as np
 import torch
 
-from .engine import HAS_CPP_ENGINE, make_async_nn_eval, run_selfplay_bucket
+from .engine import HAS_CPP_ENGINE, get_optimal_amp_dtype, make_async_nn_eval, run_selfplay_bucket
 from .game_py import (
     BLACK,
     WHITE,
+    CaptureGomokuState,
     TERM_BOARD_FULL,
     TERM_MAX_PLIES,
     TERM_RESERVE_EXHAUSTED,
@@ -161,6 +163,75 @@ def scale_sims_for_board_size(
     """Scale MCTS simulation budget with board size so larger boards get deeper search."""
     scale = max(0.75, min(1.35, (float(board_size) / float(ref_size)) ** 0.75))
     return max(int(min_sims), int(round(float(base_sims) * scale)))
+
+
+@torch.inference_mode()
+def annotate_replay_predictions(
+    model: torch.nn.Module,
+    device: torch.device,
+    replays: List[Dict[str, object]],
+    use_amp: bool = True,
+) -> None:
+    """Attach per-move NN auxiliary predictions (`pred_diff` in 0.1 stones B-W, `pred_rem` plies) to sample replays."""
+    if not replays:
+        return
+    amp_dtype = get_optimal_amp_dtype(device) if use_amp else torch.float32
+    amp_enabled = bool(use_amp and device.type == "cuda" and amp_dtype in (torch.float16, torch.bfloat16))
+    was_training = model.training
+    model.eval()
+    try:
+        for rep in replays:
+            moves = rep.get("moves")
+            if not isinstance(moves, list) or not moves:
+                rep["pred_diff"] = []
+                rep["pred_rem"] = []
+                continue
+            n = int(rep["n"])  # type: ignore[arg-type]
+            rb = int(rep["rb"])  # type: ignore[arg-type]
+            rw = int(rep["rw"])  # type: ignore[arg-type]
+            st = CaptureGomokuState(n, rb, rw)
+            sp_list: List[np.ndarray] = []
+            gf_list: List[np.ndarray] = []
+            lp_list: List[int] = []
+            to_play_list: List[int] = []
+            for mv in moves:
+                if st.done:
+                    break
+                sp, gf = st.encode_features()
+                sp_list.append(sp)
+                gf_list.append(gf)
+                lp_list.append(int(st.last_place_idx))
+                to_play_list.append(int(st.to_play))
+                st.step(int(mv))
+            if not sp_list:
+                rep["pred_diff"] = []
+                rep["pred_rem"] = []
+                continue
+
+            pred_diff: List[int] = []
+            pred_rem: List[int] = []
+            chunk = 128
+            for start in range(0, len(sp_list), chunk):
+                end = min(len(sp_list), start + chunk)
+                sp_t = torch.from_numpy(np.stack(sp_list[start:end])).to(device=device, dtype=torch.float32)
+                gf_t = torch.from_numpy(np.stack(gf_list[start:end])).to(device=device, dtype=torch.float32)
+                lp_t = torch.tensor(lp_list[start:end], device=device, dtype=torch.long)
+                with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=amp_enabled):
+                    out = model(sp_t, gf_t, last_place_idx=lp_t, include_train_aux=False)
+                aux = out["aux_pred"].float().detach().cpu().numpy()
+                for idx_r, row in enumerate(aux):
+                    tp = to_play_list[start + idx_r]
+                    # aux[:, 0] predicts final (my_tot - opp_tot) / 20.0; convert to Black - White in 0.1-stone units.
+                    diff_black = float(row[0]) * 20.0 * float(tp)
+                    # aux[:, 1] predicts log1p(remaining_plies) / 5.0; clamp to avoid exp overflow on untrained weights.
+                    rem_plies = math.expm1(max(0.0, min(1.5, float(row[1]))) * 5.0)
+                    pred_diff.append(int(round(diff_black * 10.0)))
+                    pred_rem.append(int(round(max(0.0, rem_plies))))
+            rep["pred_diff"] = pred_diff
+            rep["pred_rem"] = pred_rem
+    finally:
+        if was_training:
+            model.train()
 
 
 def sample_game_configs(
@@ -347,10 +418,13 @@ def generate_selfplay_iteration(
             else:
                 kb["draws"] += 1
 
+        bucket_replays: List[Dict[str, object]] = []
         for rep in res.get("sample_replays", []):
             r_copy = dict(rep)
             r_copy["iteration"] = iteration
-            sample_replays.append(r_copy)
+            bucket_replays.append(r_copy)
+        annotate_replay_predictions(model, device, bucket_replays, use_amp=True)
+        sample_replays.extend(bucket_replays)
 
         if m > 0:
             tp = res["train_policy"]

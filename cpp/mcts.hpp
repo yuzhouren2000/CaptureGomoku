@@ -485,9 +485,13 @@ public:
         }
 
         int max_v = 0;
+        int best_a = nodes[root.child_start].action_from_parent;
         for (int i = 0; i < root.num_children; ++i) {
-            int v = nodes[root.child_start + i].visits;
-            if (v > max_v) max_v = v;
+            const MCTSNode& ch = nodes[root.child_start + i];
+            if (ch.visits > max_v) {
+                max_v = ch.visits;
+                best_a = ch.action_from_parent;
+            }
         }
         if (max_v <= 0) {
             return nodes[root.child_start].action_from_parent;
@@ -503,7 +507,7 @@ public:
             sum += p;
         }
         if (sum <= 0.0 || !std::isfinite(sum)) {
-            return nodes[root.child_start].action_from_parent;
+            return best_a;
         }
         std::discrete_distribution<int> dist(probs.begin(), probs.end());
         return nodes[root.child_start + dist(rng)].action_from_parent;

@@ -507,8 +507,9 @@ class TestMCTSAndPipeline(unittest.TestCase):
             if len(legal) == 1:
                 self.assertIsNone(entry)
             else:
-                black_rate, candidates = entry
+                black_rate, candidates, current_rate = entry
                 self.assertTrue(0 <= black_rate <= 1000)
+                self.assertTrue(0 <= current_rate <= 1000)
                 self.assertTrue(1 <= len(candidates) <= 3)
                 self.assertEqual(candidates, sorted(candidates, key=lambda c: (-c[1], c[0])))
                 for action, visits, rate in candidates:
@@ -517,6 +518,7 @@ class TestMCTSAndPipeline(unittest.TestCase):
                     self.assertTrue(0 <= rate <= 1000)
                     if i < 2:
                         self.assertEqual(black_rate, 800)
+                        self.assertEqual(current_rate, 800 if state.to_play == BLACK else 200)
                         self.assertEqual(rate, 800 if state.to_play == BLACK else 200)
             state.step(move)
 
@@ -857,6 +859,212 @@ class TestMCTSAndPipeline(unittest.TestCase):
             self.assertTrue((run_dir / "anchors.json").exists())
             for fn in ("summary.json", "metrics.json", "opening_komi.json", "games.json", "komi_stats.json"):
                 self.assertTrue((run_dir / "dashboard_data" / fn).exists())
+            summary_obj = json.loads((run_dir / "dashboard_data" / "summary.json").read_text(encoding="utf-8"))
+            self.assertIn("aux_loss", summary_obj)
+
+    def test_annotate_replay_predictions_and_resume_metrics_dedup(self) -> None:
+        from capture_gomoku.selfplay import annotate_replay_predictions
+
+        model = CaptureGomokuNet("tiny").eval()
+        eval_fn = make_batched_nn_eval(model, torch.device("cpu"), use_amp=False)
+        res = run_selfplay_bucket(
+            n=7, init_rb_list=[12], init_rw_list=[12], eval_fn=eval_fn,
+            num_concurrent=1, full_sims=8, fast_sims=6, parallel_leaves=1, seed=5, max_plies=16,
+        )
+        replays = [dict(r) for r in res["sample_replays"]]
+        self.assertGreater(len(replays), 0)
+        annotate_replay_predictions(model, torch.device("cpu"), replays, use_amp=False)
+        for rep in replays:
+            self.assertEqual(len(rep["pred_diff"]), len(rep["moves"]))
+            self.assertEqual(len(rep["pred_rem"]), len(rep["moves"]))
+            self.assertTrue(all(isinstance(x, int) for x in rep["pred_diff"]))
+            self.assertTrue(all(isinstance(x, int) and x >= 0 for x in rep["pred_rem"]))
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tpath = Path(tmp)
+            # First run iter 1, then inject an orphan iter 2 row (as if crash happened before latest.pt save)
+            run_pipeline(
+                drive_dir=tpath, run_name="dedup_test", preset="tiny", mode="smoke",
+                max_iters=1, device_str="cpu", allowed_sizes=[7], games_per_iter=2, train_steps_per_iter=2,
+            )
+            mpath = tpath / "runs" / "dedup_test" / "metrics.jsonl"
+            orphan = json.loads(mpath.read_text(encoding="utf-8").splitlines()[0])
+            orphan["iteration"] = 2
+            with mpath.open("a", encoding="utf-8") as f:
+                f.write(json.dumps(orphan) + "\n")
+            run_pipeline(
+                drive_dir=tpath, run_name="dedup_test", preset="tiny", mode="smoke",
+                max_iters=2, device_str="cpu", allowed_sizes=[7], games_per_iter=2, train_steps_per_iter=2,
+            )
+            iters = [json.loads(l)["iteration"] for l in mpath.read_text(encoding="utf-8").splitlines() if l.strip()]
+            self.assertEqual(iters, [1, 2])
+
+    def test_github_sync_uploading_fallback_and_atomic_commit(self) -> None:
+        from unittest import mock
+        from capture_gomoku import github_sync as gs
+
+        # 1. download_asset should fall back to <asset>.uploading when rename was interrupted
+        release = {"assets": [{"id": 999, "name": "latest.pt.uploading"}]}
+
+        class _FakeResp:
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                return False
+            def read(self):
+                return b"checkpoint-bytes"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp) / "latest.pt"
+            with mock.patch("urllib.request.urlopen", return_value=_FakeResp()) as m_open:
+                ok = gs.download_asset("owner/repo", release, "latest.pt", dest, "tok")
+            self.assertTrue(ok)
+            self.assertEqual(dest.read_bytes(), b"checkpoint-bytes")
+            self.assertIn("/assets/999", m_open.call_args[0][0].full_url)
+
+            # 2. _push_files_to_branch_atomic should bundle multiple files into 1 commit + 1 ref PATCH
+            f1 = Path(tmp) / "a.json"
+            f2 = Path(tmp) / "b.json"
+            f1.write_text('{"a": 1}', encoding="utf-8")
+            f2.write_text('{"b": 2}', encoding="utf-8")
+            calls = []
+
+            def fake_api(url, token, method="GET", json_body=None, raw_bytes=None, content_type=None, timeout=120):
+                calls.append((method, url))
+                if method == "GET" and "/git/ref/heads/" in url:
+                    return 200, json.dumps({"object": {"sha": "head123"}}).encode()
+                if method == "POST" and "/git/blobs" in url:
+                    return 201, json.dumps({"sha": f"blob_{len(calls)}"}).encode()
+                if method == "GET" and "/git/commits/head123" in url:
+                    return 200, json.dumps({"tree": {"sha": "tree000"}}).encode()
+                if method == "POST" and "/git/trees" in url:
+                    self.assertEqual(len(json_body["tree"]), 2)
+                    return 201, json.dumps({"sha": "tree111"}).encode()
+                if method == "POST" and "/git/commits" in url:
+                    return 201, json.dumps({"sha": "commit222"}).encode()
+                if method == "PATCH" and "/git/refs/heads/" in url:
+                    return 200, b"{}"
+                raise AssertionError(f"Unexpected API call: {method} {url}")
+
+            with mock.patch.object(gs, "_api_request", side_effect=fake_api):
+                gs._push_files_to_branch_atomic(
+                    "owner/repo", "gh-pages", [("data/a.json", f1), ("data/b.json", f2)], "tok", "batch update"
+                )
+            commit_posts = [c for c in calls if c[0] == "POST" and "/git/commits" in c[1]]
+            ref_patches = [c for c in calls if c[0] == "PATCH" and "/git/refs/heads/" in c[1]]
+            self.assertEqual(len(commit_posts), 1)
+            self.assertEqual(len(ref_patches), 1)
+
+            # 3. sync_upload_run prunes stale anchor_iter_*.pt and anchor_iter_*.pt.uploading
+            # (When anchor_iter_0005.pt is absent from .sync_state.json, upload_asset replaces old id=12 with id=99.)
+            run_dir = Path(tmp) / "run_x"
+            (run_dir / "checkpoints").mkdir(parents=True)
+            (run_dir / "dashboard_data").mkdir(parents=True)
+            anc5_path = run_dir / "checkpoints" / "anchor_iter_0005.pt"
+            anc5_path.write_bytes(b"anc5")
+            st5 = anc5_path.stat()
+            (run_dir / ".sync_state.json").write_text(
+                json.dumps({"anchor_iter_0005.pt": [int(st5.st_mtime_ns), int(st5.st_size)]})
+            )
+            (run_dir / "anchors.json").write_text(json.dumps([{"iteration": 5, "elo": 500.0, "file": "anchor_iter_0005.pt"}]))
+            deleted_ids = []
+            fake_release = {
+                "id": 1,
+                "assets": [
+                    {"id": 10, "name": "anchor_iter_0000.pt"},
+                    {"id": 11, "name": "anchor_iter_0000.pt.uploading"},
+                    {"id": 12, "name": "anchor_iter_0005.pt"},
+                ],
+            }
+
+            def fake_sync_api(url, token, method="GET", json_body=None, raw_bytes=None, content_type=None, timeout=120):
+                if method == "GET" and "/releases/tags/" in url:
+                    return 200, json.dumps(fake_release).encode()
+                if method == "DELETE" and "/releases/assets/" in url:
+                    deleted_ids.append(int(url.rsplit("/", 1)[-1]))
+                    return 204, b""
+                if method == "POST" and "/assets?name=" in url:
+                    return 201, json.dumps({"id": 99}).encode()
+                if method == "PATCH" and "/releases/assets/" in url:
+                    return 200, b"{}"
+                return 200, b"{}"
+
+            with mock.patch.object(gs, "_api_request", side_effect=fake_sync_api):
+                gs.sync_upload_run("owner/repo", "x", run_dir, "tok")
+            self.assertIn(10, deleted_ids)
+            self.assertIn(11, deleted_ids)
+            self.assertNotIn(12, deleted_ids)
+
+    def test_replay_buffer_corrupted_npz_max_iter_and_overwrite_reload(self) -> None:
+        from capture_gomoku.train import ReplayBuffer
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rdir = Path(tmp)
+            n = 7
+
+            def write_shard(fname: str, m: int) -> None:
+                np.savez(
+                    rdir / fname,
+                    n=np.int32(n),
+                    spatial=np.zeros((m, 14, n, n), dtype=np.float16),
+                    global_feats=np.zeros((m, 24), dtype=np.float32),
+                    policies=np.zeros((m, n * n + NUM_LINE_ACTIONS), dtype=np.float16),
+                    values=np.zeros((m,), dtype=np.float32),
+                    aux_targets=np.zeros((m, 3), dtype=np.float32),
+                    last_place_idx=np.full((m,), -1, dtype=np.int32),
+                    phases=np.zeros((m,), dtype=np.int32),
+                    train_policy=np.ones((m,), dtype=np.uint8),
+                )
+
+            write_shard("iter_0001_n07.npz", 10)
+            write_shard("iter_0002_n07.npz", 12)
+            # Corrupted half-written shard must be skipped cleanly
+            (rdir / "iter_0003_n07.npz").write_bytes(b"corrupted-partial-zip")
+
+            buf = ReplayBuffer(max_samples=1000, min_window=100)
+            # Preload with max_iter=1 should skip iter_0002 and corrupted iter_0003
+            buf.load_from_dir(rdir, max_iter=1)
+            self.assertEqual(buf.total_samples, 10)
+
+            # Overwriting iter_0002 with new size must be loaded on subsequent call (and corrupted iter_0003 skipped)
+            write_shard("iter_0002_n07.npz", 15)
+            buf.load_from_dir(rdir)
+            self.assertEqual(buf.total_samples, 25)
+
+    def test_cycle_groups_hamilton_weights_and_infer_skips_train_aux(self) -> None:
+        from capture_gomoku.selfplay import _build_cycle_groups
+        from capture_gomoku.pipeline import _stage_defaults
+        s1_w = _stage_defaults('stage1')['size_weights']
+        s2_w = _stage_defaults('stage2')['size_weights']
+
+        # Stage 1 (7, 9, 11 with weights 2.5, 2.5, 2.0): 7 and 9 must have identical long-run frequency
+        s1_counts = {7: 0, 9: 0, 11: 0}
+        for c in range(6):
+            for grp in _build_cycle_groups([7, 9, 11], s1_w, 2, c):
+                for sz in grp:
+                    s1_counts[sz] += 1
+        self.assertEqual(s1_counts[7], s1_counts[9])
+        tot1 = sum(s1_counts.values())
+        self.assertAlmostEqual(s1_counts[7] / tot1, 2.5 / 7.0, delta=0.03)
+        self.assertAlmostEqual(s1_counts[11] / tot1, 2.0 / 7.0, delta=0.03)
+
+        # Stage 2 (7, 9, 11, 13, 15): 7x7 should be ~25% (not 37.5%), 11x11 ~20% (not 12.5%)
+        s2_counts = {7: 0, 9: 0, 11: 0, 13: 0, 15: 0}
+        for c in range(10):
+            for grp in _build_cycle_groups([7, 9, 11, 13, 15], s2_w, 2, c):
+                for sz in grp:
+                    s2_counts[sz] += 1
+        tot2 = sum(s2_counts.values())
+        self.assertAlmostEqual(s2_counts[7] / tot2, 0.25, delta=0.03)
+        self.assertAlmostEqual(s2_counts[11] / tot2, 0.20, delta=0.03)
+
+        # Model forward(include_train_aux=False) omits train-only heads
+        model = CaptureGomokuNet("tiny").eval()
+        sp = torch.zeros((2, 14, 7, 7), dtype=torch.float32)
+        gf = torch.zeros((2, 24), dtype=torch.float32)
+        out_inf = model(sp, gf, include_train_aux=False)
+        self.assertNotIn("opp_place_logits", out_inf)
+        self.assertNotIn("spatial_aux", out_inf)
 
 
 @unittest.skipUnless(HAS_CPP_ENGINE, "C++ extension _capture_gomoku_cpp not built")
@@ -1016,133 +1224,6 @@ class TestCppParity(unittest.TestCase):
         a, _, _ = search_move(st, tracking_eval, num_sims=24, parallel_leaves=4, add_noise=False, temperature=0.0, seed=11)
         self.assertEqual(a, 24)
         self.assertGreater(sum(eval_calls), 0)
-
-    def test_github_sync_uploading_fallback_and_atomic_commit(self) -> None:
-        from unittest import mock
-        from capture_gomoku import github_sync as gs
-
-        # 1. download_asset should fall back to <asset>.uploading when rename was interrupted
-        release = {"assets": [{"id": 999, "name": "latest.pt.uploading"}]}
-
-        class _FakeResp:
-            def __enter__(self):
-                return self
-            def __exit__(self, *args):
-                return False
-            def read(self):
-                return b"checkpoint-bytes"
-
-        with tempfile.TemporaryDirectory() as tmp:
-            dest = Path(tmp) / "latest.pt"
-            with mock.patch("urllib.request.urlopen", return_value=_FakeResp()) as m_open:
-                ok = gs.download_asset("owner/repo", release, "latest.pt", dest, "tok")
-            self.assertTrue(ok)
-            self.assertEqual(dest.read_bytes(), b"checkpoint-bytes")
-            self.assertIn("/assets/999", m_open.call_args[0][0].full_url)
-
-            # 2. _push_files_to_branch_atomic should bundle multiple files into 1 commit + 1 ref PATCH
-            f1 = Path(tmp) / "a.json"
-            f2 = Path(tmp) / "b.json"
-            f1.write_text('{"a": 1}', encoding="utf-8")
-            f2.write_text('{"b": 2}', encoding="utf-8")
-            calls = []
-
-            def fake_api(url, token, method="GET", json_body=None, raw_bytes=None, content_type=None, timeout=120):
-                calls.append((method, url))
-                if method == "GET" and "/git/ref/heads/" in url:
-                    return 200, json.dumps({"object": {"sha": "head123"}}).encode()
-                if method == "POST" and "/git/blobs" in url:
-                    return 201, json.dumps({"sha": f"blob_{len(calls)}"}).encode()
-                if method == "GET" and "/git/commits/head123" in url:
-                    return 200, json.dumps({"tree": {"sha": "tree000"}}).encode()
-                if method == "POST" and "/git/trees" in url:
-                    self.assertEqual(len(json_body["tree"]), 2)
-                    return 201, json.dumps({"sha": "tree111"}).encode()
-                if method == "POST" and "/git/commits" in url:
-                    return 201, json.dumps({"sha": "commit222"}).encode()
-                if method == "PATCH" and "/git/refs/heads/" in url:
-                    return 200, b"{}"
-                raise AssertionError(f"Unexpected API call: {method} {url}")
-
-            with mock.patch.object(gs, "_api_request", side_effect=fake_api):
-                gs._push_files_to_branch_atomic(
-                    "owner/repo", "gh-pages", [("data/a.json", f1), ("data/b.json", f2)], "tok", "batch update"
-                )
-            commit_posts = [c for c in calls if c[0] == "POST" and "/git/commits" in c[1]]
-            ref_patches = [c for c in calls if c[0] == "PATCH" and "/git/refs/heads/" in c[1]]
-            self.assertEqual(len(commit_posts), 1)
-            self.assertEqual(len(ref_patches), 1)
-
-    def test_replay_buffer_corrupted_npz_max_iter_and_overwrite_reload(self) -> None:
-        from capture_gomoku.train import ReplayBuffer
-
-        with tempfile.TemporaryDirectory() as tmp:
-            rdir = Path(tmp)
-            n = 7
-
-            def write_shard(fname: str, m: int) -> None:
-                np.savez(
-                    rdir / fname,
-                    n=np.int32(n),
-                    spatial=np.zeros((m, 14, n, n), dtype=np.float16),
-                    global_feats=np.zeros((m, 24), dtype=np.float32),
-                    policies=np.zeros((m, n * n + NUM_LINE_ACTIONS), dtype=np.float16),
-                    values=np.zeros((m,), dtype=np.float32),
-                    aux_targets=np.zeros((m, 3), dtype=np.float32),
-                    last_place_idx=np.full((m,), -1, dtype=np.int32),
-                    phases=np.zeros((m,), dtype=np.int32),
-                    train_policy=np.ones((m,), dtype=np.uint8),
-                )
-
-            write_shard("iter_0001_n07.npz", 10)
-            write_shard("iter_0002_n07.npz", 12)
-            # Corrupted half-written shard must be skipped cleanly
-            (rdir / "iter_0003_n07.npz").write_bytes(b"corrupted-partial-zip")
-
-            buf = ReplayBuffer(max_samples=1000, min_window=100)
-            # Preload with max_iter=1 should skip iter_0002 and corrupted iter_0003
-            buf.load_from_dir(rdir, max_iter=1)
-            self.assertEqual(buf.total_samples, 10)
-
-            # Overwriting iter_0002 with new size must be loaded on subsequent call (and corrupted iter_0003 skipped)
-            write_shard("iter_0002_n07.npz", 15)
-            buf.load_from_dir(rdir)
-            self.assertEqual(buf.total_samples, 25)
-
-    def test_cycle_groups_hamilton_weights_and_infer_skips_train_aux(self) -> None:
-        from capture_gomoku.selfplay import _build_cycle_groups
-        from capture_gomoku.pipeline import _stage_defaults
-        s1_w = _stage_defaults('stage1')['size_weights']
-        s2_w = _stage_defaults('stage2')['size_weights']
-
-        # Stage 1 (7, 9, 11 with weights 2.5, 2.5, 2.0): 7 and 9 must have identical long-run frequency
-        s1_counts = {7: 0, 9: 0, 11: 0}
-        for c in range(6):
-            for grp in _build_cycle_groups([7, 9, 11], s1_w, 2, c):
-                for sz in grp:
-                    s1_counts[sz] += 1
-        self.assertEqual(s1_counts[7], s1_counts[9])
-        tot1 = sum(s1_counts.values())
-        self.assertAlmostEqual(s1_counts[7] / tot1, 2.5 / 7.0, delta=0.03)
-        self.assertAlmostEqual(s1_counts[11] / tot1, 2.0 / 7.0, delta=0.03)
-
-        # Stage 2 (7, 9, 11, 13, 15): 7x7 should be ~25% (not 37.5%), 11x11 ~20% (not 12.5%)
-        s2_counts = {7: 0, 9: 0, 11: 0, 13: 0, 15: 0}
-        for c in range(10):
-            for grp in _build_cycle_groups([7, 9, 11, 13, 15], s2_w, 2, c):
-                for sz in grp:
-                    s2_counts[sz] += 1
-        tot2 = sum(s2_counts.values())
-        self.assertAlmostEqual(s2_counts[7] / tot2, 0.25, delta=0.03)
-        self.assertAlmostEqual(s2_counts[11] / tot2, 0.20, delta=0.03)
-
-        # Model forward(include_train_aux=False) omits train-only heads
-        model = CaptureGomokuNet("tiny").eval()
-        sp = torch.zeros((2, 14, 7, 7), dtype=torch.float32)
-        gf = torch.zeros((2, 24), dtype=torch.float32)
-        out_inf = model(sp, gf, include_train_aux=False)
-        self.assertNotIn("opp_place_logits", out_inf)
-        self.assertNotIn("spatial_aux", out_inf)
 
 
 if __name__ == "__main__":

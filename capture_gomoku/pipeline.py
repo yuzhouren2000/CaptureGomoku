@@ -374,12 +374,29 @@ def run_pipeline(
 
     all_metrics: List[Dict[str, object]] = []
     if metrics_path.exists():
-        for line in metrics_path.read_text(encoding="utf-8").splitlines():
+        seen_iters: set[int] = set()
+        raw_lines = metrics_path.read_text(encoding="utf-8").splitlines()
+        cleaned_rows: List[Dict[str, object]] = []
+        had_orphans = False
+        for line in raw_lines:
             if line.strip():
                 try:
-                    all_metrics.append(json.loads(line))
+                    row = json.loads(line)
+                    row_it = row.get("iteration")
+                    if isinstance(row_it, int) and (row_it >= start_iter or row_it in seen_iters):
+                        had_orphans = True
+                        continue
+                    if isinstance(row_it, int):
+                        seen_iters.add(row_it)
+                    cleaned_rows.append(row)
                 except Exception:
-                    pass
+                    had_orphans = True
+        all_metrics = cleaned_rows
+        if had_orphans and start_iter > 1:
+            rewritten = "\n".join(json.dumps(r, ensure_ascii=False) for r in all_metrics)
+            if rewritten:
+                rewritten += "\n"
+            _atomic_write_text(metrics_path, rewritten)
 
     anchors: List[Dict[str, object]] = _load_json_or(anchors_path, [])
     if not anchors:
@@ -706,6 +723,7 @@ def run_pipeline(
             "train_loss": record["train_loss"],
             "policy_loss": record["policy_loss"],
             "value_loss": record["value_loss"],
+            "aux_loss": record["aux_loss"],
             "avg_captures": record["avg_captures"],
             "max_chain_seen": int(komi_stats["max_chain_seen"]),
             "cu_used": record["cu_used"],
