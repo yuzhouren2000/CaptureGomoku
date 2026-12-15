@@ -23,6 +23,11 @@
   let selectedGame = null;
   let replayAnalysis = [];
   let replayHasAnalysis = false;
+  let replayOverlayMode = "diff"; // "diff" | "rem" | "none"
+  let statsViewMode = "buckets"; // "buckets" | "recent"
+  let latestOpeningKomi = [];
+  let latestKomiStats = null;
+  let latestMetrics = [];
   let playTimer = null;
 
   async function fetchJson(path, fallback) {
@@ -51,6 +56,9 @@
       min = axis.min ?? min - padding;
       max = axis.max ?? max + padding;
     }
+    if (max <= min) {
+      max = min + Math.max(1, Math.abs(min) * 0.05);
+    }
     const roughStep = (max - min) / 4;
     const magnitude = 10 ** Math.floor(Math.log10(roughStep));
     const step = [1, 2, 2.5, 5, 10].find(n => n * magnitude >= roughStep) * magnitude;
@@ -78,7 +86,7 @@
     const rightScale = rightAxis && chartAxisScale(rightAxis, seriesList.filter(s => s.axis === "right"));
     const xMin = Math.min(...xValues), xMax = Math.max(...xValues);
     const xToPx = value => padL + (xMin === xMax ? plotW / 2 : (value - xMin) / (xMax - xMin) * plotW);
-    const yToPx = (value, scale) => padT + plotH - (value - scale.min) / (scale.max - scale.min) * plotH;
+    const yToPx = (value, scale) => padT + plotH - (scale.max <= scale.min ? 0.5 : (value - scale.min) / (scale.max - scale.min)) * plotH;
 
     let axes = `<text class="chart-axis-title" x="16" y="18" fill="${leftAxis.color || "#b8c7dc"}">${leftAxis.label}</text>`;
     axes += `<path d="M${padL},${padT} V${H - padB} H${W - padR}" fill="none" stroke="#52627a"/>`;
@@ -164,19 +172,24 @@
 
   function renderKpis(summary, metrics) {
     const latest = metrics.length ? metrics[metrics.length - 1] : null;
+    document.getElementById("run-pill").textContent = summary?.run_name || "main_v3";
     document.getElementById("stage-pill").textContent = summary?.stage || latest?.stage || "waiting";
-    document.getElementById("preset-pill").textContent = `${summary?.preset || "main"} (${((summary?.n_params || 2990809) / 1e6).toFixed(2)}M)`;
+    document.getElementById("preset-pill").textContent = `${summary?.preset || "main"} (${((summary?.n_params || 3028060) / 1e6).toFixed(2)}M)`;
+    document.getElementById("gpu-pill").textContent = summary?.gpu_name || "GPU";
     document.getElementById("updated-at").textContent = summary?.updated_at || "尚未同步";
 
     document.getElementById("kpi-iter").textContent = summary?.iteration != null ? `Iter ${summary.iteration}` : "--";
-    const cuTxt = summary?.cu_used != null ? ` · 预算 ${Number(summary.cu_used).toFixed(1)}/${Number(summary.max_cu || 48).toFixed(0)} CU` : "";
+    const cuTxt = summary?.cu_used != null ? ` · 预算 ${Number(summary.cu_used).toFixed(1)}/${Number(summary.max_cu || 30).toFixed(0)} CU` : "";
     document.getElementById("kpi-games").textContent = `累计 ${summary?.total_games ?? 0} 局${cuTxt}`;
     document.getElementById("kpi-elo").textContent = summary?.elo_estimate != null ? `${summary.elo_estimate >= 0 ? "+" : ""}${Number(summary.elo_estimate).toFixed(0)}` : "--";
     document.getElementById("kpi-heur").textContent = summary?.vs_heur_score != null ? `对启发式得分率 ${(summary.vs_heur_score * 100).toFixed(1)}%` : "对启发式得分率 待评估";
     document.getElementById("kpi-evals").textContent = summary?.sp_evals_per_sec != null ? `${Number(summary.sp_evals_per_sec).toFixed(0)} evals/s` : "--";
     document.getElementById("kpi-gpm").textContent = summary?.sp_games_per_min != null ? `${Number(summary.sp_games_per_min).toFixed(1)} games/min` : "--";
     document.getElementById("kpi-loss").textContent = summary?.train_loss != null ? Number(summary.train_loss).toFixed(3) : "--";
-    document.getElementById("kpi-loss-sub").textContent = summary?.policy_loss != null ? `pol ${Number(summary.policy_loss).toFixed(3)} / val ${Number(summary.value_loss).toFixed(3)}` : "--";
+    const auxVal = summary?.aux_loss ?? latest?.aux_loss;
+    document.getElementById("kpi-loss-sub").textContent = summary?.policy_loss != null
+      ? `pol ${Number(summary.policy_loss).toFixed(3)} / val ${Number(summary.value_loss).toFixed(3)}${auxVal != null ? ` / aux ${Number(auxVal).toFixed(3)}` : ""}`
+      : "--";
     document.getElementById("kpi-captures").textContent = summary?.avg_captures != null ? `${Number(summary.avg_captures).toFixed(2)} 次/局` : "--";
     document.getElementById("kpi-chain").textContent = `最高连击: ${summary?.max_chain_seen ?? "--"}`;
   }
@@ -200,6 +213,7 @@
       { label: "总损失 Total", color: "#f472b6", unit: "", decimals: 4, data: metrics.map(m => m.train_loss) },
       { label: "策略损失 Policy", color: "#818cf8", unit: "", decimals: 4, data: metrics.map(m => m.policy_loss) },
       { label: "价值损失 Value", color: "#2dd4bf", unit: "", decimals: 4, data: metrics.map(m => m.value_loss) },
+      { label: "辅助损失 Aux", color: "#fbbf24", unit: "", decimals: 4, data: metrics.map(m => m.aux_loss) },
     ], iters, { leftAxis: { label: "损失值（无量纲）", min: 0 } });
 
     renderSvgChart("chart-perf", [
@@ -215,7 +229,7 @@
     ], iters, { leftAxis: { label: "收子频次（次/局）", min: 0 } });
   }
 
-  function renderKomiTables(openingKomi, komiStats) {
+  function renderKomiTables(openingKomi, komiStats, metrics) {
     const obody = document.querySelector("#opening-komi-table tbody");
     if (!openingKomi || !openingKomi.length) {
       obody.innerHTML = `<tr><td colspan="6" style="color:var(--muted)">暂无开局探针数据</td></tr>`;
@@ -232,9 +246,30 @@
       `).join("");
     }
 
-    const totalG = komiStats?.total_games || 0;
-    document.getElementById("term-total-tag").textContent = `累计 ${totalG} 局`;
-    const tc = komiStats?.term_counts || {};
+    const recent = (metrics || [])
+      .filter(m => Number.isFinite(m.iteration) && Number.isFinite(m.sp_games) && m.sp_games > 0)
+      .slice(-10);
+    const useRecent = statsViewMode === "recent";
+    const totalG = useRecent
+      ? recent.reduce((sum, m) => sum + m.sp_games, 0)
+      : (komiStats?.total_games || 0);
+    document.getElementById("term-total-tag").textContent = useRecent
+      ? (recent.length ? `最近 ${recent.length} 轮 · ${totalG} 局` : "暂无近期数据")
+      : `累计 ${totalG} 局`;
+    document.getElementById("term-note").textContent = useRecent
+      ? (recent.length
+          ? `仅统计 Iter ${recent[0].iteration}–${recent[recent.length - 1].iteration} 的自博弈；条形长度表示该终局方式占近期对局的比例。`
+          : "等待最近几轮的自博弈统计。")
+      : "条形长度表示该终局方式占累计自博弈局数的比例，右侧显示局数与占比（%）。";
+
+    const tc = useRecent
+      ? recent.reduce((counts, m) => {
+          Object.entries(m.term_counts || {}).forEach(([k, v]) => {
+            counts[k] = (counts[k] || 0) + Number(v || 0);
+          });
+          return counts;
+        }, {})
+      : (komiStats?.term_counts || {});
     const termItems = [
       ["敌子全灭", tc.wiped_out || 0, "#34d399"],
       ["储备耗尽", tc.reserve_exhausted || 0, "#60a5fa"],
@@ -252,7 +287,32 @@
       `;
     }).join("");
 
+    const ehead = document.querySelector("#empirical-komi-table thead");
     const ebody = document.querySelector("#empirical-komi-table tbody");
+    if (useRecent) {
+      ehead.innerHTML = "<tr><th>轮次</th><th>局数</th><th>黑胜率</th><th>白胜率</th><th>和局</th><th>平均长度</th><th>局均收子</th></tr>";
+      if (!recent.length) {
+        ebody.innerHTML = `<tr><td colspan="7" style="color:var(--muted)">暂无近期自博弈统计</td></tr>`;
+      } else {
+        ebody.innerHTML = recent.slice().reverse().map(m => {
+          const g = Math.max(1, m.sp_games);
+          return `
+            <tr>
+              <td><b>Iter ${m.iteration}</b></td>
+              <td>${m.sp_games}</td>
+              <td>${winColorBadge(m.sp_black_wins / g)}</td>
+              <td>${winColorBadge(m.sp_white_wins / g)}</td>
+              <td>${m.sp_draws}</td>
+              <td>${formatChartNumber(m.sp_avg_plies, 1)}</td>
+              <td>${formatChartNumber(m.avg_captures, 2)}</td>
+            </tr>
+          `;
+        }).join("");
+      }
+      return;
+    }
+
+    ehead.innerHTML = "<tr><th>棋盘</th><th>储备差档位</th><th>局数</th><th>黑胜率</th><th>白胜率</th><th>和局</th></tr>";
     const buckets = komiStats?.buckets || {};
     const keys = Object.keys(buckets).sort((a, b) => {
       const [na, ka] = a.split("|"), [nb, kb] = b.split("|");
@@ -414,15 +474,32 @@
 
   function decodeReplayAnalysis(game, length) {
     const analysis = Array.isArray(game.analysis) ? game.analysis : [];
+    const predDiff = Array.isArray(game.pred_diff) ? game.pred_diff : [];
+    const predRem = Array.isArray(game.pred_rem) ? game.pred_rem : [];
     const validRate = n => Number.isInteger(n) && n >= 0 && n <= 1000;
     return Array.from({ length }, (_, i) => {
+      const st = replayTimeline[i];
+      const actualDiff = st ? (st.rb + st.onB) - (st.rw + st.onW) : null;
+      const actualRem = Math.max(0, length - 1 - i);
+      const pDiff = i < (game.moves || []).length && Number.isFinite(predDiff[i]) ? predDiff[i] / 10 : null;
+      const pRem = i < (game.moves || []).length && Number.isFinite(predRem[i]) && predRem[i] >= 0 ? predRem[i] : null;
       const entry = analysis[i];
-      if (i >= (game.moves || []).length || !Array.isArray(entry) || !validRate(entry[0])) return null;
+      if (i >= (game.moves || []).length || !Array.isArray(entry) || !validRate(entry[0])) {
+        return { blackRate: null, currentRate: null, candidates: [], actualDiff, predDiff: pDiff, predRem: pRem, actualRem };
+      }
       const candidates = (Array.isArray(entry[1]) ? entry[1] : []).filter(c =>
         Array.isArray(c) && Number.isInteger(c[0]) && c[0] >= 0 && c[0] < game.n ** 2 + 20 &&
         Number.isInteger(c[1]) && c[1] > 0 && validRate(c[2])
       ).slice(0, 3);
-      return { blackRate: entry[0], candidates };
+      return {
+        blackRate: entry[0],
+        currentRate: validRate(entry[2]) ? entry[2] : null,
+        candidates,
+        actualDiff,
+        predDiff: pDiff,
+        predRem: pRem,
+        actualRem,
+      };
     });
   }
 
@@ -484,77 +561,214 @@
       }).join("") + '</tbody></table>';
   }
 
-  const replayPlot = { width: 360, height: 130, left: 34, right: 346, top: 28, bottom: 108 };
-  const replaySeries = [
-    { side: "黑方", color: "#60a5fa", dash: "none", rate: s => s.blackRate },
-    { side: "白方", color: "#f1f5f9", dash: "4 3", rate: s => 1000 - s.blackRate },
+  const replayPlot = { width: 380, height: 146, left: 34, right: 340, top: 32, bottom: 118 };
+  const replayWinSeries = [
+    {
+      id: "black",
+      side: "黑方胜率",
+      color: "#60a5fa",
+      dash: "none",
+      hollow: false,
+      val: (s, i) => {
+        if (!s || s.blackRate == null) return null;
+        if (!replayTimeline[i] || replayTimeline[i].done) return null;
+        if (replayTimeline[i].toPlay !== BLACK) return undefined;
+        return s.currentRate != null ? s.currentRate : s.blackRate;
+      },
+    },
+    {
+      id: "white",
+      side: "白方胜率",
+      color: "#f1f5f9",
+      dash: "4 3",
+      hollow: true,
+      val: (s, i) => {
+        if (!s || s.blackRate == null) return null;
+        if (!replayTimeline[i] || replayTimeline[i].done) return null;
+        if (replayTimeline[i].toPlay !== WHITE) return undefined;
+        return s.currentRate != null ? s.currentRate : (1000 - s.blackRate);
+      },
+    },
   ];
   const replayX = i => replayPlot.left + (replayPlot.right - replayPlot.left) * i / Math.max(1, replayTimeline.length - 1);
-  const replayY = rate => replayPlot.bottom - (replayPlot.bottom - replayPlot.top) * rate / 1000;
+  const replayYWin = rate => replayPlot.bottom - (replayPlot.bottom - replayPlot.top) * rate / 1000;
+
+  function buildRightOverlayConfig() {
+    if (replayOverlayMode === "none" || !replayAnalysis.length) {
+      return null;
+    }
+    if (replayOverlayMode === "diff") {
+      const actualVals = replayAnalysis.map(s => (s && Number.isFinite(s.actualDiff) ? s.actualDiff : null));
+      const predVals = replayAnalysis.map(s => (s && Number.isFinite(s.predDiff) ? s.predDiff : null));
+      const all = actualVals.concat(predVals).filter(Number.isFinite);
+      const maxAbs = Math.max(2, ...all.map(v => Math.abs(v)));
+      const bound = Math.ceil(maxAbs);
+      const series = [
+        { id: "actual-diff", label: "实际子差(B-W)", color: "#fbbf24", dash: "none", hollow: false, values: actualVals, fmt: v => `${v >= 0 ? "+" : ""}${v.toFixed(0)} 子` },
+      ];
+      if (predVals.some(Number.isFinite)) {
+        series.push({ id: "pred-diff", label: "预测终局子差", color: "#34d399", dash: "3 2", hollow: true, values: predVals, fmt: v => `${v >= 0 ? "+" : ""}${v.toFixed(1)} 子` });
+      }
+      return {
+        min: -bound,
+        max: bound,
+        ticks: [bound, 0, -bound],
+        tickFmt: v => (v > 0 ? `+${v}` : `${v}`) + "子",
+        series,
+        missingPredHint: predVals.some(Number.isFinite) ? "" : "（模型预测子差将在下轮新增棋谱中显示）",
+      };
+    }
+    // "rem" mode
+    const predRemVals = replayAnalysis.map(s => (s && Number.isFinite(s.predRem) ? s.predRem : null));
+    const actualRemVals = replayAnalysis.map(s => (s && Number.isFinite(s.actualRem) ? s.actualRem : null));
+    const hasPredRem = predRemVals.some(Number.isFinite);
+    const maxRem = Math.max(10, ...actualRemVals.filter(Number.isFinite), ...predRemVals.filter(Number.isFinite));
+    const ceilRem = Math.ceil(maxRem / 10) * 10;
+    const series = [];
+    if (hasPredRem) {
+      series.push({ id: "pred-rem", label: "预测剩步", color: "#c084fc", dash: "none", hollow: false, values: predRemVals, fmt: v => `${Math.round(v)} 步` });
+    }
+    series.push({ id: "actual-rem", label: "实际剩步", color: "#94a3b8", dash: "3 3", hollow: true, values: actualRemVals, fmt: v => `${Math.round(v)} 步` });
+    return {
+      min: 0,
+      max: ceilRem,
+      ticks: [ceilRem, Math.round(ceilRem / 2), 0],
+      tickFmt: v => `${v}步`,
+      series,
+      missingPredHint: hasPredRem ? "" : "（旧棋谱未含模型预测剩步，仅显示实际剩步）",
+    };
+  }
+
+  let activeRightOverlay = null;
 
   function renderReplayCurve() {
     const el = document.getElementById("replay-winrate");
-    if (!replayHasAnalysis) {
+    if (!replayTimeline.length) {
+      el.textContent = "暂无棋谱数据";
+      return;
+    }
+    activeRightOverlay = buildRightOverlayConfig();
+    if (!replayHasAnalysis && !activeRightOverlay) {
       el.textContent = "这局棋谱未记录逐步胜率";
       return;
     }
-    const { width, height, left, right, top, bottom } = replayPlot;
+    const { width, height, left, bottom } = replayPlot;
+    const right = activeRightOverlay ? replayPlot.right : 362;
+    const xAt = i => left + (right - left) * i / Math.max(1, replayTimeline.length - 1);
+    const top = replayPlot.top;
     const last = replayTimeline.length - 1;
     const grid = [0, 500, 1000].map(rate => {
-      const y = replayY(rate);
+      const y = replayYWin(rate);
       return `<line x1="${left}" x2="${right}" y1="${y}" y2="${y}" stroke="#43526a" stroke-dasharray="${rate === 500 ? "3 3" : "none"}"/>
         <text x="${left - 4}" y="${y + 3}" text-anchor="end">${rate / 10}%</text>`;
     }).join("");
-    const curves = replaySeries.map(({ side, color, dash, rate }, j) => {
-      const pointFill = j ? "none" : color;
+
+    const winActive = replayHasAnalysis
+      ? replayWinSeries.map(s => ({ ...s, values: replayAnalysis.map((a, i) => s.val(a, i)) }))
+          .filter(s => s.values.some(Number.isFinite))
+      : [];
+
+    const rightMapY = v => {
+      const span = Math.max(1e-6, activeRightOverlay.max - activeRightOverlay.min);
+      return bottom - (bottom - top) * (v - activeRightOverlay.min) / span;
+    };
+    const rightAxisSvg = activeRightOverlay
+      ? `<line x1="${right}" x2="${right}" y1="${top}" y2="${bottom}" stroke="#52627a"/>` +
+        activeRightOverlay.ticks.map(v => {
+          const y = rightMapY(v);
+          return `<text x="${right + 4}" y="${y + 3}" text-anchor="start" fill="#9caec7">${activeRightOverlay.tickFmt(v)}</text>`;
+        }).join("")
+      : "";
+
+    const renderSeriesPaths = (seriesList, yFn, dotPrefix) => seriesList.map(s => {
+      const pointFill = s.hollow ? "#0b0f17" : s.color;
       let path = "", prev = false;
       const isolated = [];
-      replayAnalysis.forEach((s, i) => {
-        if (!s) { prev = false; return; }
-        const x = replayX(i).toFixed(2), y = replayY(rate(s)).toFixed(2);
+      s.values.forEach((value, i) => {
+        if (value === undefined) return;
+        if (!Number.isFinite(value)) { prev = false; return; }
+        const x = xAt(i).toFixed(2), y = yFn(value).toFixed(2);
         path += `${prev ? "L" : "M"}${x},${y}`;
-        if (!prev && !replayAnalysis[i + 1]) {
-          isolated.push(`<circle cx="${x}" cy="${y}" r="${j ? 3.5 : 2}" fill="${pointFill}" stroke="${color}"/>`);
+        if (!prev && !s.values.slice(i + 1).some(Number.isFinite)) {
+          isolated.push(`<circle cx="${x}" cy="${y}" r="${s.hollow ? 3 : 2}" fill="${pointFill}" stroke="${s.color}"/>`);
         }
         prev = true;
       });
-      const legendX = left + j * 62;
-      const stroke = `stroke="${color}" stroke-width="2" stroke-dasharray="${dash}"`;
-      return `<line x1="${legendX}" x2="${legendX + 17}" y1="9" y2="9" ${stroke}/>
-        <text x="${legendX + 22}" y="12">${side}</text>
-        <path d="${path}" fill="none" ${stroke}/>${isolated.join("")}
-        <circle id="winrate-dot-${j}" r="${j ? 5 : 3}" fill="${pointFill}" stroke="${color}" stroke-width="1.5"/>`;
+      const stroke = `stroke="${s.color}" stroke-width="1.9" stroke-dasharray="${s.dash}"`;
+      return `<path d="${path}" fill="none" ${stroke}/>${isolated.join("")}
+        <circle id="${dotPrefix}-${s.id}" r="${s.hollow ? 4.5 : 3}" fill="${pointFill}" stroke="${s.color}" stroke-width="1.5" style="display:none"/>`;
     }).join("");
-    el.innerHTML = `<svg role="img" aria-label="黑白双方估计胜率随步数变化，共用百分比纵轴" viewBox="0 0 ${width} ${height}" fill="#aab9cf" font-size="10">
-      ${grid}<line id="winrate-cursor" y1="${top}" y2="${bottom}" stroke="#fbbf24" stroke-dasharray="3 3"/>${curves}
-      <text x="${left}" y="124" text-anchor="middle">0</text><text x="180" y="124" text-anchor="middle">步数</text>
-      <text x="${right}" y="124" text-anchor="middle">${last}</text></svg><div id="winrate-current"></div>`;
+
+    const winSvg = renderSeriesPaths(winActive, replayYWin, "winrate-dot");
+    const overlaySvg = activeRightOverlay ? renderSeriesPaths(activeRightOverlay.series, rightMapY, "overlay-dot") : "";
+
+    const legendItems = [
+      ...winActive.map(s => ({ label: s.side, color: s.color, dash: s.dash })),
+      ...(activeRightOverlay ? activeRightOverlay.series.map(s => ({ label: s.label, color: s.color, dash: s.dash })) : []),
+    ];
+    const legendSvg = legendItems.map((it, idx) => {
+      const lx = left + (idx % 3) * 110;
+      const ly = 9 + Math.floor(idx / 3) * 12;
+      return `<line x1="${lx}" x2="${lx + 15}" y1="${ly}" y2="${ly}" stroke="${it.color}" stroke-width="2" stroke-dasharray="${it.dash}"/>
+        <text x="${lx + 19}" y="${ly + 3}" font-size="9.5">${it.label}</text>`;
+    }).join("");
+
+    el.innerHTML = `<svg role="img" aria-label="黑白各自回合胜率与模型预测曲线" viewBox="0 0 ${width} ${height}" fill="#aab9cf" font-size="10">
+      ${grid}${rightAxisSvg}<line id="winrate-cursor" y1="${top}" y2="${bottom}" stroke="#fbbf24" stroke-dasharray="3 3"/>
+      ${legendSvg}${overlaySvg}${winSvg}
+      <text x="${left}" y="136" text-anchor="middle">0</text><text x="${(left + right) / 2}" y="136" text-anchor="middle">步数</text>
+      <text x="${right}" y="136" text-anchor="middle">${last}</text></svg><div id="winrate-current"></div>`;
     const svg = el.querySelector("svg");
     svg.addEventListener("click", e => {
       const box = svg.getBoundingClientRect();
       if (!box.width) return;
       const px = (e.clientX - box.left) * width / box.width;
       stopAutoPlay();
-      showStep(Math.round((px - left) * last / (right - left)));
+      showStep(Math.round((px - left) * last / Math.max(1, right - left)));
     });
   }
 
   function updateReplayCurve(analysis) {
-    if (!replayHasAnalysis) return;
-    const x = replayX(currentStep);
     const cursor = document.getElementById("winrate-cursor");
+    const curEl = document.getElementById("winrate-current");
+    if (!cursor || !curEl) return;
+    const right = activeRightOverlay ? replayPlot.right : 362;
+    const x = replayPlot.left + (right - replayPlot.left) * currentStep / Math.max(1, replayTimeline.length - 1);
     cursor.setAttribute("x1", x);
     cursor.setAttribute("x2", x);
-    replaySeries.forEach(({ rate }, j) => {
-      const dot = document.getElementById(`winrate-dot-${j}`);
-      dot.style.display = analysis ? "" : "none";
-      if (analysis) {
-        dot.setAttribute("cx", x);
-        dot.setAttribute("cy", replayY(rate(analysis)));
-      }
-    });
-    const rates = analysis ? replaySeries.map(({ side, rate }) => `${side} ${replayPercent(rate(analysis))}`).join(" · ") : "暂无搜索估值";
-    document.getElementById("winrate-current").textContent = `第 ${currentStep} 步 · ${rates}`;
+    const parts = [];
+    if (replayHasAnalysis) {
+      replayWinSeries.forEach(s => {
+        const value = analysis ? s.val(analysis, currentStep) : null;
+        const dot = document.getElementById(`winrate-dot-${s.id}`);
+        if (dot) {
+          dot.style.display = Number.isFinite(value) ? "" : "none";
+          if (Number.isFinite(value)) {
+            dot.setAttribute("cx", x);
+            dot.setAttribute("cy", replayYWin(value));
+          }
+        }
+        if (Number.isFinite(value)) parts.push(`${s.side} ${replayPercent(value)}`);
+      });
+    }
+    if (activeRightOverlay) {
+      const span = Math.max(1e-6, activeRightOverlay.max - activeRightOverlay.min);
+      const rightMapY = v => replayPlot.bottom - (replayPlot.bottom - replayPlot.top) * (v - activeRightOverlay.min) / span;
+      activeRightOverlay.series.forEach(s => {
+        const value = s.values[currentStep];
+        const dot = document.getElementById(`overlay-dot-${s.id}`);
+        if (dot) {
+          dot.style.display = Number.isFinite(value) ? "" : "none";
+          if (Number.isFinite(value)) {
+            dot.setAttribute("cx", x);
+            dot.setAttribute("cy", rightMapY(value));
+          }
+        }
+        if (Number.isFinite(value)) parts.push(`${s.label} ${s.fmt(value)}`);
+      });
+    }
+    const hint = activeRightOverlay?.missingPredHint ? ` ${activeRightOverlay.missingPredHint}` : "";
+    curEl.textContent = `第 ${currentStep} 步 · ${parts.length ? parts.join(" · ") : "暂无搜索估值"}${hint}`;
   }
 
   function drawBoard(st, candidates) {
@@ -678,7 +892,7 @@
     selectedGame = g;
     replayTimeline = buildReplayTimeline(g);
     replayAnalysis = decodeReplayAnalysis(g, replayTimeline.length);
-    replayHasAnalysis = replayAnalysis.some(Boolean);
+    replayHasAnalysis = replayAnalysis.some(s => s && s.blackRate != null);
     renderReplayCurve();
     const slider = document.getElementById("ply-slider");
     slider.max = String(replayTimeline.length - 1);
@@ -725,9 +939,12 @@
       fetchJson("data/games.json", []),
     ]);
 
-    renderKpis(summary, metrics || []);
-    renderCharts(metrics || []);
-    renderKomiTables(openingKomi || [], komiStats);
+    latestOpeningKomi = openingKomi || [];
+    latestKomiStats = komiStats;
+    latestMetrics = metrics || [];
+    renderKpis(summary, latestMetrics);
+    renderCharts(latestMetrics);
+    renderKomiTables(latestOpeningKomi, latestKomiStats, latestMetrics);
 
     if (Array.isArray(games) && games.length) {
       const key = g => JSON.stringify([g.iteration, g.n, g.rb, g.rw, g.moves]);
@@ -765,6 +982,25 @@
       refreshAll();
     }
   }, 60000);
+
+  document.querySelectorAll("[data-stats-mode]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      statsViewMode = btn.dataset.statsMode;
+      document.querySelectorAll("[data-stats-mode]").forEach(b => b.classList.toggle("active", b === btn));
+      renderKomiTables(latestOpeningKomi, latestKomiStats, latestMetrics);
+    });
+  });
+
+  document.querySelectorAll("[data-overlay]").forEach(btn => {
+    btn.addEventListener("click", () => {
+      replayOverlayMode = btn.dataset.overlay;
+      document.querySelectorAll("[data-overlay]").forEach(b => b.classList.toggle("active", b === btn));
+      if (replayTimeline.length) {
+        renderReplayCurve();
+        updateReplayCurve(replayAnalysis[currentStep]);
+      }
+    });
+  });
 
   window.addEventListener("resize", () => renderCharts(latestChartMetrics));
   refreshAll();
