@@ -23,15 +23,15 @@ from .train import ReplayBuffer, train_steps
 
 STAGE1_WEIGHTS: Dict[int, float] = {7: 2.5, 9: 2.5, 11: 2.0, 13: 1.5, 15: 1.5}
 STAGE23_WEIGHTS: Dict[int, float] = {
-    7: 1.0,
-    8: 0.7,
-    9: 1.5,
-    10: 0.8,
-    11: 2.2,
-    12: 0.9,
-    13: 2.3,
-    14: 0.9,
-    15: 2.8,
+    7: 2.0,
+    8: 1.0,
+    9: 3.5,
+    10: 1.0,
+    11: 5.0,
+    12: 1.0,
+    13: 5.5,
+    14: 1.0,
+    15: 80.0,
 }
 
 
@@ -74,13 +74,13 @@ def _stage_defaults(stage: str) -> Dict[str, object]:
             "temp_moves": 20,
             "late_temp": 0.15,
             "train_steps": 240,
-            "target_sample_reuse": 2.5,
-            "min_train_steps": 100,
-            "max_train_steps": 420,
+            "target_sample_reuse": 2.0,
+            "min_train_steps": 80,
+            "max_train_steps": 360,
             "batch_size": 256,
             "max_buffer_samples": 180_000,
             "lr": 2.5e-4,
-            "eval_every": 1,
+            "eval_every": 5,
             "anchor_every": 10,
             "heur_games_per_cfg": 2,
             "heur_sims": 32,
@@ -101,23 +101,23 @@ def _stage_defaults(stage: str) -> Dict[str, object]:
             "temp_moves": 16,
             "late_temp": 0.10,
             "train_steps": 320,
-            "target_sample_reuse": 3.0,
-            "min_train_steps": 140,
-            "max_train_steps": 480,
+            "target_sample_reuse": 2.0,
+            "min_train_steps": 100,
+            "max_train_steps": 360,
             "batch_size": 256,
-            "max_buffer_samples": 240_000,
+            "max_buffer_samples": 300_000,
             "lr": 1.8e-4,
-            "eval_every": 1,
+            "eval_every": 5,
             "anchor_every": 15,
             "heur_games_per_cfg": 2,
             "heur_sims": 32,
-            "arena_games_per_cfg": 8,
+            "arena_games_per_cfg": 12,
             "arena_sims": 48,
             "allowed_sizes": [7, 9, 11, 13, 15],
         }
     if stage == "stage3":
         return {
-            "games_per_iter": 192,
+            "games_per_iter": 120,
             "sizes_per_iter": 2,
             "size_weights": STAGE23_WEIGHTS,
             "full_sims": 360,
@@ -128,17 +128,17 @@ def _stage_defaults(stage: str) -> Dict[str, object]:
             "temp_moves": 12,
             "late_temp": 0.08,
             "train_steps": 360,
-            "target_sample_reuse": 3.0,
-            "min_train_steps": 140,
-            "max_train_steps": 520,
+            "target_sample_reuse": 1.8,
+            "min_train_steps": 90,
+            "max_train_steps": 360,
             "batch_size": 256,
-            "max_buffer_samples": 280_000,
+            "max_buffer_samples": 360_000,
             "lr": 1.0e-4,
-            "eval_every": 1,
+            "eval_every": 4,
             "anchor_every": 15,
             "heur_games_per_cfg": 2,
             "heur_sims": 48,
-            "arena_games_per_cfg": 8,
+            "arena_games_per_cfg": 12,
             "arena_sims": 64,
             "allowed_sizes": [7, 8, 9, 10, 11, 12, 13, 14, 15],
         }
@@ -644,7 +644,7 @@ def run_pipeline(
                 seed=seed + it * 31,
             )
             record["vs_best_score"] = round(float(a_res["win_score"]), 4)
-            if float(a_res["win_score"]) >= 0.55:
+            if float(a_res["win_score"]) >= 0.575:
                 _atomic_torch_save({"model": ema_model.state_dict(), "preset": preset, "iteration": it}, best_path)
                 best_model.load_state_dict(ema_model.state_dict())
                 record["promoted_best"] = True

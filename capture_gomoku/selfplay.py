@@ -257,16 +257,36 @@ def sample_game_configs(
 
     buckets: Dict[int, List[Tuple[int, int]]] = defaultdict(list)
     if sizes_per_iter is not None and 0 < sizes_per_iter < len(sizes):
-        if iteration is not None:
-            active_sizes = _select_balanced_sizes(sizes, wmap, int(sizes_per_iter), int(iteration))
+        if int(sizes_per_iter) > 1 and float(np.max(weights)) > (1.0 / float(sizes_per_iter)) + 1e-9:
+            dom_idx = int(np.argmax(weights))
+            dom_size = int(sizes[dom_idx])
+            p_dom = float(weights[dom_idx])
+            rem_slots = int(sizes_per_iter) - 1
+            other_sizes = [int(s) for i, s in enumerate(sizes) if i != dom_idx]
+            if iteration is not None:
+                other_active = _select_balanced_sizes(other_sizes, wmap, rem_slots, int(iteration))
+            else:
+                other_w = np.array([wmap.get(s, 1.0) for s in other_sizes], dtype=np.float64)
+                other_w /= other_w.sum()
+                other_active = [int(x) for x in rng.choice(other_sizes, size=rem_slots, replace=False, p=other_w)]
+            dom_games = max(1, min(int(num_games) - rem_slots, int(round(float(num_games) * p_dom))))
+            rem_games = int(num_games) - dom_games
+            chosen_sizes = [dom_size] * dom_games
+            if other_active:
+                base_g, rem_g = divmod(rem_games, len(other_active))
+                for idx_s, sz in enumerate(other_active):
+                    chosen_sizes.extend([int(sz)] * (base_g + (1 if idx_s < rem_g else 0)))
         else:
-            active_sizes = [int(x) for x in rng.choice(sizes, size=sizes_per_iter, replace=False, p=weights)]
-        # active_sizes already reflects size_weights across cycles; split num_games evenly
-        # so total proportions stay ~w (not w^2) and each bucket fills GPU concurrency.
-        base_g, rem_g = divmod(int(num_games), len(active_sizes))
-        chosen_sizes: List[int] = []
-        for idx_s, sz in enumerate(active_sizes):
-            chosen_sizes.extend([int(sz)] * (base_g + (1 if idx_s < rem_g else 0)))
+            if iteration is not None:
+                active_sizes = _select_balanced_sizes(sizes, wmap, int(sizes_per_iter), int(iteration))
+            else:
+                active_sizes = [int(x) for x in rng.choice(sizes, size=sizes_per_iter, replace=False, p=weights)]
+            # active_sizes already reflects size_weights across cycles; split num_games evenly
+            # so total proportions stay ~w (not w^2) and each bucket fills GPU concurrency.
+            base_g, rem_g = divmod(int(num_games), len(active_sizes))
+            chosen_sizes = []
+            for idx_s, sz in enumerate(active_sizes):
+                chosen_sizes.extend([int(sz)] * (base_g + (1 if idx_s < rem_g else 0)))
     else:
         chosen_sizes = [int(x) for x in rng.choice(sizes, size=num_games, p=weights)]
 

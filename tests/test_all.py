@@ -621,6 +621,38 @@ class TestMCTSAndPipeline(unittest.TestCase):
         self.assertEqual(_stage_defaults("stage2")["allowed_sizes"], [7, 9, 11, 13, 15])
         self.assertEqual(_stage_defaults("stage3")["allowed_sizes"], [7, 8, 9, 10, 11, 12, 13, 14, 15])
 
+    def test_stage3_dominant_15x15_sampling_and_eval_cadence(self) -> None:
+        from capture_gomoku.pipeline import _stage_defaults, STAGE23_WEIGHTS
+
+        self.assertEqual(_stage_defaults("stage1")["eval_every"], 5)
+        self.assertEqual(_stage_defaults("stage2")["eval_every"], 5)
+        cfg3 = _stage_defaults("stage3")
+        self.assertEqual(cfg3["eval_every"], 4)
+        self.assertEqual(cfg3["size_weights"], STAGE23_WEIGHTS)
+
+        secondary_sizes = set()
+        total_15 = 0
+        total_all = 0
+        for it in range(1, 17):
+            buckets = sample_game_configs(
+                num_games=int(cfg3["games_per_iter"]),
+                seed=42 + it,
+                allowed_sizes=list(cfg3["allowed_sizes"]),
+                sizes_per_iter=int(cfg3["sizes_per_iter"]),
+                size_weights=cfg3["size_weights"],
+                iteration=it,
+            )
+            self.assertEqual(len(buckets), 2)
+            self.assertEqual(len(buckets.get(15, [])), 96)
+            others = [s for s in buckets if s != 15]
+            self.assertEqual(len(others), 1)
+            self.assertEqual(len(buckets[others[0]]), 24)
+            secondary_sizes.add(others[0])
+            total_15 += len(buckets[15])
+            total_all += sum(len(v) for v in buckets.values())
+        self.assertEqual(secondary_sizes, {7, 8, 9, 10, 11, 12, 13, 14})
+        self.assertEqual(total_15 * 5, total_all * 4)
+
     def test_static_score_utility_never_penalizes_captures(self) -> None:
         model = CaptureGomokuNet("tiny").eval()
         with torch.no_grad():

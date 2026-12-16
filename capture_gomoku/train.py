@@ -365,7 +365,7 @@ def train_steps(
             + 0.50 * own_loss
         )
 
-        loss = policy_loss + 0.75 * value_loss + aux_loss
+        loss = policy_loss + 0.45 * value_loss + aux_loss
 
         if use_scaler:
             scaler.scale(loss).backward()
