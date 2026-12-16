@@ -1,10 +1,10 @@
 {
-  "total_games": 26856,
-  "total_captures": 194517,
+  "total_games": 26976,
+  "total_captures": 196371,
   "max_chain_seen": 7,
   "term_counts": {
     "wiped_out": 0,
-    "reserve_exhausted": 26856,
+    "reserve_exhausted": 26976,
     "board_full": 0,
     "max_plies": 0
   },
@@ -118,32 +118,32 @@
       "draws": 0
     },
     "15x15|other": {
-      "games": 224,
-      "black_wins": 95,
-      "white_wins": 129,
+      "games": 235,
+      "black_wins": 100,
+      "white_wins": 135,
       "draws": 0
     },
     "15x15|equal": {
-      "games": 1963,
-      "black_wins": 897,
-      "white_wins": 1066,
+      "games": 2027,
+      "black_wins": 928,
+      "white_wins": 1099,
       "draws": 0
     },
     "15x15|w_plus_1_2": {
-      "games": 98,
-      "black_wins": 23,
-      "white_wins": 75,
+      "games": 105,
+      "black_wins": 25,
+      "white_wins": 80,
       "draws": 0
     },
     "15x15|b_plus_1_2": {
-      "games": 102,
-      "black_wins": 73,
+      "games": 103,
+      "black_wins": 74,
       "white_wins": 29,
       "draws": 0
     },
     "15x15|b_plus_3_5": {
-      "games": 104,
-      "black_wins": 88,
+      "games": 110,
+      "black_wins": 94,
       "white_wins": 16,
       "draws": 0
     },
@@ -184,9 +184,39 @@
       "draws": 0
     },
     "15x15|w_plus_3_5": {
-      "games": 101,
+      "games": 108,
       "black_wins": 17,
-      "white_wins": 84,
+      "white_wins": 91,
+      "draws": 0
+    },
+    "8x8|equal": {
+      "games": 17,
+      "black_wins": 5,
+      "white_wins": 12,
+      "draws": 0
+    },
+    "8x8|b_plus_3_5": {
+      "games": 3,
+      "black_wins": 3,
+      "white_wins": 0,
+      "draws": 0
+    },
+    "8x8|w_plus_1_2": {
+      "games": 1,
+      "black_wins": 0,
+      "white_wins": 1,
+      "draws": 0
+    },
+    "8x8|other": {
+      "games": 2,
+      "black_wins": 0,
+      "white_wins": 2,
+      "draws": 0
+    },
+    "8x8|b_plus_1_2": {
+      "games": 1,
+      "black_wins": 1,
+      "white_wins": 0,
       "draws": 0
     }
   }
