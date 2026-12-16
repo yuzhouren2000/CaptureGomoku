@@ -80,7 +80,7 @@ def _stage_defaults(stage: str) -> Dict[str, object]:
             "batch_size": 256,
             "max_buffer_samples": 180_000,
             "lr": 2.5e-4,
-            "eval_every": 5,
+            "eval_every": 1,
             "anchor_every": 10,
             "heur_games_per_cfg": 2,
             "heur_sims": 32,
@@ -107,7 +107,7 @@ def _stage_defaults(stage: str) -> Dict[str, object]:
             "batch_size": 256,
             "max_buffer_samples": 240_000,
             "lr": 1.8e-4,
-            "eval_every": 5,
+            "eval_every": 1,
             "anchor_every": 15,
             "heur_games_per_cfg": 2,
             "heur_sims": 32,
@@ -134,7 +134,7 @@ def _stage_defaults(stage: str) -> Dict[str, object]:
             "batch_size": 256,
             "max_buffer_samples": 280_000,
             "lr": 1.0e-4,
-            "eval_every": 5,
+            "eval_every": 1,
             "anchor_every": 15,
             "heur_games_per_cfg": 2,
             "heur_sims": 48,
@@ -261,7 +261,7 @@ def run_pipeline(
     use_async: bool = True,
     github_repo: str = "",
     dashboard_repo: str = "",
-    sync_every: int = 2,
+    sync_every: int = 1,
     max_replay_shards: int = 80,
     max_cu: float = 30.0,
     cu_per_hour: Optional[float] = None,
@@ -805,7 +805,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--github-repo", type=str, default="", help="Private repo owner/name for zero-click sync")
     parser.add_argument("--dashboard-repo", type=str, default="", help="Optional repo owner/name for gh-pages dashboard")
-    parser.add_argument("--sync-every", type=int, default=2)
+    parser.add_argument("--sync-every", type=int, default=1)
     parser.add_argument("--sizes-per-iter", type=int, default=None)
     parser.add_argument("--num-concurrent", type=int, default=None)
     parser.add_argument("--parallel-leaves", type=int, default=None)
