@@ -1,10 +1,10 @@
 {
-  "total_games": 26016,
-  "total_captures": 179209,
+  "total_games": 26136,
+  "total_captures": 181208,
   "max_chain_seen": 7,
   "term_counts": {
     "wiped_out": 0,
-    "reserve_exhausted": 26016,
+    "reserve_exhausted": 26136,
     "board_full": 0,
     "max_plies": 0
   },
@@ -82,9 +82,9 @@
       "draws": 0
     },
     "11x11|equal": {
-      "games": 4987,
-      "black_wins": 2552,
-      "white_wins": 2435,
+      "games": 5009,
+      "black_wins": 2563,
+      "white_wins": 2446,
       "draws": 0
     },
     "11x11|other": {
@@ -106,44 +106,44 @@
       "draws": 0
     },
     "11x11|w_plus_1_2": {
-      "games": 303,
+      "games": 304,
       "black_wins": 116,
-      "white_wins": 187,
+      "white_wins": 188,
       "draws": 0
     },
     "11x11|w_plus_3_5": {
-      "games": 282,
+      "games": 283,
       "black_wins": 67,
-      "white_wins": 215,
+      "white_wins": 216,
       "draws": 0
     },
     "15x15|other": {
-      "games": 164,
-      "black_wins": 65,
-      "white_wins": 99,
+      "games": 175,
+      "black_wins": 71,
+      "white_wins": 104,
       "draws": 0
     },
     "15x15|equal": {
-      "games": 1445,
-      "black_wins": 661,
-      "white_wins": 784,
+      "games": 1517,
+      "black_wins": 693,
+      "white_wins": 824,
       "draws": 0
     },
     "15x15|w_plus_1_2": {
-      "games": 79,
+      "games": 80,
       "black_wins": 18,
-      "white_wins": 61,
+      "white_wins": 62,
       "draws": 0
     },
     "15x15|b_plus_1_2": {
-      "games": 78,
-      "black_wins": 56,
-      "white_wins": 22,
+      "games": 82,
+      "black_wins": 59,
+      "white_wins": 23,
       "draws": 0
     },
     "15x15|b_plus_3_5": {
-      "games": 80,
-      "black_wins": 66,
+      "games": 83,
+      "black_wins": 69,
       "white_wins": 14,
       "draws": 0
     },
@@ -184,9 +184,9 @@
       "draws": 0
     },
     "15x15|w_plus_3_5": {
-      "games": 74,
+      "games": 79,
       "black_wins": 14,
-      "white_wins": 60,
+      "white_wins": 65,
       "draws": 0
     }
   }
