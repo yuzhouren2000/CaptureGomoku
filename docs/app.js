@@ -247,9 +247,10 @@
     document.getElementById("kpi-evals").textContent = summary?.sp_evals_per_sec != null ? `${Number(summary.sp_evals_per_sec).toFixed(0)} evals/s` : "--";
     document.getElementById("kpi-gpm").textContent = summary?.sp_games_per_min != null ? `${Number(summary.sp_games_per_min).toFixed(1)} games/min` : "--";
     document.getElementById("kpi-loss").textContent = summary?.train_loss != null ? Number(summary.train_loss).toFixed(3) : "--";
+    const valOos = summary?.val_value_loss ?? latest?.val_value_loss;
     const auxVal = summary?.aux_loss ?? latest?.aux_loss;
     document.getElementById("kpi-loss-sub").textContent = summary?.policy_loss != null
-      ? `pol ${Number(summary.policy_loss).toFixed(3)} / val ${Number(summary.value_loss).toFixed(3)}${auxVal != null ? ` / aux ${Number(auxVal).toFixed(3)}` : ""}`
+      ? `pol ${Number(summary.policy_loss).toFixed(3)} / val ${Number(summary.value_loss).toFixed(3)}${valOos != null ? ` / val_oos ${Number(valOos).toFixed(3)}` : ""}${auxVal != null ? ` / aux ${Number(auxVal).toFixed(3)}` : ""}`
       : "--";
     document.getElementById("kpi-captures").textContent = summary?.avg_captures != null ? `${Number(summary.avg_captures).toFixed(2)} 次/局` : "--";
     document.getElementById("kpi-chain").textContent = `最高连击: ${summary?.max_chain_seen ?? "--"}`;
@@ -273,7 +274,9 @@
     renderSvgChart("chart-loss", [
       { label: "总损失 Total", color: "#f472b6", unit: "", decimals: 4, data: metrics.map(m => m.train_loss) },
       { label: "策略损失 Policy", color: "#818cf8", unit: "", decimals: 4, data: metrics.map(m => m.policy_loss) },
+      { label: "验证策略损失 Val Policy", color: "#818cf8", dash: "5 4", unit: "", decimals: 4, data: metrics.map(m => m.val_policy_loss) },
       { label: "价值损失 Value", color: "#2dd4bf", unit: "", decimals: 4, data: metrics.map(m => m.value_loss) },
+      { label: "验证价值损失 Val Value", color: "#2dd4bf", dash: "5 4", unit: "", decimals: 4, data: metrics.map(m => m.val_value_loss) },
       { label: "辅助损失 Aux", color: "#fbbf24", unit: "", decimals: 4, data: metrics.map(m => m.aux_loss) },
     ], iters, { leftAxis: { label: "损失值（无量纲）", min: 0 } });
 

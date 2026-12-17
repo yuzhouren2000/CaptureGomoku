@@ -286,7 +286,7 @@ def sync_upload_run(
     run_name: str,
     run_dir: Path,
     token: str,
-    max_replay_shards: int = 80,
+    max_replay_shards: int = 120,
     dashboard_repo: str = "",
 ) -> None:
     """Upload checkpoints, anchors, metrics, replay shards, and live gh-pages dashboard JSONs."""
@@ -446,3 +446,21 @@ def sync_restore_run(
                 tf.extractall(replay_dir)
         tar_path.unlink(missing_ok=True)
     return got_latest
+
+
+def sync_download_init_checkpoint(
+    repo: str,
+    source_run_name: str,
+    dest_path: Path,
+    token: str,
+) -> bool:
+    """Download latest.pt (falling back to best.pt) from another run's GitHub Release for warm-start."""
+    tag = f"run-{source_run_name}"
+    url = f"https://api.github.com/repos/{repo}/releases/tags/{urllib.parse.quote(tag)}"
+    status, body = _api_request(url, token, method="GET")
+    if status != 200:
+        return False
+    release = json.loads(body.decode("utf-8"))
+    if download_asset(repo, release, "latest.pt", dest_path, token):
+        return True
+    return download_asset(repo, release, "best.pt", dest_path, token)

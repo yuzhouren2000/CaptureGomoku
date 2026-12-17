@@ -131,7 +131,7 @@ class ReplayBuffer:
         size_keys = sorted(by_size.keys())
         size_weights = np.array(
             [
-                float(max(1, sum(int(self.records[ri]["values"].shape[0]) for ri in by_size[sz]))) ** 0.75
+                float(max(1, sum(int(self.records[ri]["values"].shape[0]) for ri in by_size[sz]))) ** 0.90
                 for sz in size_keys
             ],
             dtype=np.float64,
@@ -336,10 +336,21 @@ def train_steps(
         # Keep value_logit strictly calibrated on pure game outcome z (no score_utility bias);
         # dense TD(lambda) root_q supervision is carried by aux_short_q_loss below.
         v_target = 0.5 * (values + 1.0)
-        value_loss = F.binary_cross_entropy_with_logits(out["value_logit"].float(), v_target)
+        val_per_sample = F.binary_cross_entropy_with_logits(
+            out["value_logit"].float(), v_target, reduction="none"
+        )
+        has_pol_mask = train_policy.sum() > 0.5
+        if has_pol_mask:
+            value_loss = (val_per_sample * train_policy).sum() / pol_denom
+        else:
+            value_loss = val_per_sample.mean()
 
         aux_pred = out["aux_pred"].float()
-        aux_diff_loss = F.smooth_l1_loss(aux_pred[:, 0], aux_targets[:, 0])
+        aux_diff_per = F.smooth_l1_loss(aux_pred[:, 0], aux_targets[:, 0], reduction="none")
+        if has_pol_mask:
+            aux_diff_loss = (aux_diff_per * train_policy).sum() / pol_denom
+        else:
+            aux_diff_loss = aux_diff_per.mean()
         aux_ply_loss = F.smooth_l1_loss(aux_pred[:, 1], aux_targets[:, 1])
         aux_short_q_loss = F.mse_loss(torch.tanh(aux_pred[:, 2]), short_q_target)
 
@@ -358,14 +369,14 @@ def train_steps(
         own_loss = (F.smooth_l1_loss(own_pred, ownership, reduction="none") * own_mask).sum() / own_denom
 
         aux_loss = (
-            0.50 * aux_diff_loss
+            0.35 * aux_diff_loss
             + 0.20 * aux_ply_loss
-            + 0.80 * aux_short_q_loss
+            + 0.60 * aux_short_q_loss
             + 0.15 * opp_pol_loss
             + 0.50 * own_loss
         )
 
-        loss = policy_loss + 0.45 * value_loss + aux_loss
+        loss = policy_loss + 0.30 * value_loss + aux_loss
 
         if use_scaler:
             scaler.scale(loss).backward()
@@ -396,3 +407,204 @@ def train_steps(
         "train_sec": elapsed,
         "samples_per_sec": (num_steps * batch_size) / elapsed,
     }, global_step
+
+
+@torch.inference_mode()
+def eval_validation_shards(
+    model: nn.Module,
+    shard_paths: List[str],
+    device: torch.device,
+    batch_size: int = 256,
+    max_batches: int = 16,
+    seed: int = 0,
+) -> Dict[str, float]:
+    """Evaluate model out-of-sample on newly generated self-play shards (before training on them)."""
+    records: List[Dict[str, np.ndarray]] = []
+    for sp_str in shard_paths:
+        fp = Path(sp_str)
+        if not fp.exists():
+            continue
+        try:
+            with np.load(fp) as data:
+                n = int(data["n"])
+                m = int(data["values"].shape[0])
+                if m <= 0:
+                    continue
+                records.append(
+                    {
+                        "n": np.int32(n),
+                        "spatial": data["spatial"],
+                        "global_feats": data["global_feats"],
+                        "policies": data["policies"],
+                        "values": data["values"],
+                        "aux_targets": data["aux_targets"],
+                        "last_place_idx": data["last_place_idx"],
+                        "phases": data["phases"],
+                        "train_policy": data["train_policy"],
+                        "opp_move_idx": data["opp_move_idx"] if "opp_move_idx" in data else np.full((m,), -1, dtype=np.int32),
+                        "ownership": data["ownership"] if "ownership" in data else None,
+                    }
+                )
+        except Exception:
+            continue
+
+    if not records:
+        return {}
+
+    total_samples = sum(int(r["values"].shape[0]) for r in records)
+    if total_samples <= 0:
+        return {}
+
+    # Allocate validation batches proportionally across shards (at least 1 batch when feasible)
+    n_shards = len(records)
+    eff_batches = max(1, int(max_batches))
+    batch_allocs = [0] * n_shards
+    if eff_batches <= n_shards:
+        order = sorted(range(n_shards), key=lambda i: -int(records[i]["values"].shape[0]))
+        for idx in order[:eff_batches]:
+            batch_allocs[idx] = 1
+    else:
+        for i, r in enumerate(records):
+            batch_allocs[i] = max(1, int(round(eff_batches * (int(r["values"].shape[0]) / float(total_samples)))))
+        while sum(batch_allocs) > eff_batches:
+            drop_i = min(range(n_shards), key=lambda i: batch_allocs[i])
+            if batch_allocs[drop_i] <= 1:
+                break
+            batch_allocs[drop_i] -= 1
+        while sum(batch_allocs) < eff_batches:
+            grow_i = max(range(n_shards), key=lambda i: int(records[i]["values"].shape[0]) / max(1, batch_allocs[i]))
+            batch_allocs[grow_i] += 1
+
+    rng = np.random.default_rng(int(seed))
+    was_training = model.training
+    model.eval()
+    amp_enabled = device.type == "cuda"
+    amp_dtype = get_optimal_amp_dtype(device)
+
+    tot_loss = 0.0
+    tot_pol = 0.0
+    tot_pol_n = 0
+    tot_val_all = 0.0
+    tot_aux = 0.0
+    tot_acc_num = 0.0
+    tot_acc_den = 0.0
+    tot_n = 0
+
+    try:
+        for r_idx, rec in enumerate(records):
+            n_batches = batch_allocs[r_idx]
+            if n_batches <= 0:
+                continue
+            n = int(rec["n"])
+            nn = n * n
+            m = int(rec["values"].shape[0])
+            for _ in range(n_batches):
+                bs = min(int(batch_size), m)
+                idxs = rng.choice(m, size=bs, replace=(bs > m))
+                sp = rec["spatial"][idxs].astype(np.float32)
+                gf = rec["global_feats"][idxs].astype(np.float32)
+                pi = rec["policies"][idxs].astype(np.float32)
+                vals = rec["values"][idxs].astype(np.float32)
+                aux_t = rec["aux_targets"][idxs].astype(np.float32)
+                lp = rec["last_place_idx"][idxs].astype(np.int64)
+                ph = rec["phases"][idxs].astype(np.int64)
+                tp = rec["train_policy"][idxs].astype(np.float32)
+                opp_idx = rec["opp_move_idx"][idxs].astype(np.int64)
+                own_arr = rec["ownership"]
+                has_own = own_arr is not None
+
+                sp_t = torch.from_numpy(sp).to(device, non_blocking=True)
+                gf_t = torch.from_numpy(gf).to(device, non_blocking=True)
+                lp_t = torch.from_numpy(lp).to(device, non_blocking=True)
+                ph_t = torch.from_numpy(ph).to(device, non_blocking=True)
+                tp_t = torch.from_numpy(tp).to(device, non_blocking=True)
+                opp_t = torch.from_numpy(opp_idx).to(device, non_blocking=True)
+                pi_sp_t = torch.from_numpy(pi[:, :nn].reshape(bs, n, n)).reshape(bs, nn).to(device, non_blocking=True)
+                pi_line_t = torch.from_numpy(pi[:, nn:]).to(device, non_blocking=True)
+                val_t = torch.from_numpy(vals).to(device, non_blocking=True)
+                aux_t_t = torch.from_numpy(aux_t).to(device, non_blocking=True)
+                if has_own:
+                    own_t = torch.from_numpy(own_arr[idxs].astype(np.float32)).to(device, non_blocking=True)
+
+                with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=amp_enabled):
+                    out = model(
+                        sp_t,
+                        gf_t,
+                        board_mask=None,
+                        last_place_idx=lp_t,
+                    )
+
+                place_logp = F.log_softmax(out["place_logits"].float(), dim=-1)
+                remove_logp = F.log_softmax(out["remove_logits"].float(), dim=-1)
+                line_logp = F.log_softmax(out["line_logits"].float(), dim=-1)
+                ce_place = -(pi_sp_t * place_logp).sum(dim=-1)
+                ce_remove = -(pi_sp_t * remove_logp).sum(dim=-1)
+                ce_line = -(pi_line_t * line_logp).sum(dim=-1)
+                ce_sample = torch.where(
+                    ph_t == PHASE_PLACE,
+                    ce_place,
+                    torch.where(ph_t == PHASE_REMOVE, ce_remove, ce_line),
+                )
+                pol_denom = tp_t.sum().clamp(min=1.0)
+                has_pol_mask = float(tp_t.sum().item()) > 0.5
+                pol_loss = (ce_sample * tp_t).sum() / pol_denom
+
+                v_logit = out["value_logit"].float()
+                v_target = 0.5 * (val_t + 1.0)
+                val_per = F.binary_cross_entropy_with_logits(v_logit, v_target, reduction="none")
+                val_loss_all = val_per.mean()
+                # Whole-game unweighted value BCE (comparable across iterations regardless of train_policy)
+                val_loss_masked = (val_per * tp_t).sum() / pol_denom if float(tp_t.sum().item()) > 0.5 else val_loss_all
+
+                aux_pred = out["aux_pred"].float()
+                aux_diff_per = F.smooth_l1_loss(aux_pred[:, 0], aux_t_t[:, 0], reduction="none")
+                aux_diff_loss = (aux_diff_per * tp_t).sum() / pol_denom if float(tp_t.sum().item()) > 0.5 else aux_diff_per.mean()
+                aux_ply_loss = F.smooth_l1_loss(aux_pred[:, 1], aux_t_t[:, 1])
+                aux_short_q_loss = F.mse_loss(torch.tanh(aux_pred[:, 2]), aux_t_t[:, 2].clamp(-1.0, 1.0))
+                opp_logits = out["opp_place_logits"].float()
+                valid_opp = opp_t >= 0
+                if bool(valid_opp.any()):
+                    opp_pol_loss = F.cross_entropy(opp_logits[valid_opp], opp_t[valid_opp])
+                else:
+                    opp_pol_loss = opp_logits.sum() * 0.0
+                own_loss = opp_logits.sum() * 0.0
+                if has_own:
+                    own_pred = torch.tanh(out["spatial_aux"].float())
+                    own_loss = F.smooth_l1_loss(own_pred, own_t)
+                aux_loss = (
+                    0.35 * aux_diff_loss
+                    + 0.20 * aux_ply_loss
+                    + 0.60 * aux_short_q_loss
+                    + 0.15 * opp_pol_loss
+                    + 0.50 * own_loss
+                )
+                batch_loss = pol_loss + 0.30 * val_loss_masked + aux_loss
+
+                # Unweighted whole-game value BCE (excludes draws only for accuracy)
+                non_draw = val_t != 0.0
+                if bool(non_draw.any()):
+                    pred_pos = (v_logit[non_draw] >= 0.0).float()
+                    true_pos = (val_t[non_draw] > 0.0).float()
+                    tot_acc_num += float((pred_pos == true_pos).sum().item())
+                    tot_acc_den += float(non_draw.sum().item())
+
+                tot_loss += float(batch_loss.item())
+                if has_pol_mask:
+                    tot_pol += float(pol_loss.item())
+                    tot_pol_n += 1
+                tot_val_all += float(val_loss_all.item())
+                tot_aux += float(aux_loss.item())
+                tot_n += 1
+    finally:
+        if was_training:
+            model.train()
+
+    if tot_n == 0:
+        return {}
+    return {
+        "val_loss": tot_loss / tot_n,
+        "val_policy_loss": (tot_pol / tot_pol_n) if tot_pol_n > 0 else 0.0,
+        "val_value_loss": tot_val_all / tot_n,
+        "val_aux_loss": tot_aux / tot_n,
+        "val_value_acc": (tot_acc_num / tot_acc_den) if tot_acc_den > 0.0 else 0.5,
+    }

@@ -293,7 +293,7 @@ def sample_game_configs(
     for s in chosen_sizes:
         n = int(s)
         lo_r = max(min_reserve, int(round(1.6 * n)))
-        hi_r = min(max_reserve, int(round(3.4 * n)))
+        hi_r = min(max_reserve, int(round(min(3.4 * n, 2.2 * n + 11.0))))
         if lo_r > hi_r:
             lo_r, hi_r = min_reserve, max_reserve
         u = float(rng.random())

@@ -8,19 +8,20 @@ import torch
 
 from .engine import make_batched_nn_eval, run_nn_match, search_move
 from .game_py import BLACK, EMPTY, WHITE, CaptureGomokuState, HeuristicPlayer
+from .selfplay import scale_sims_for_board_size
 
 
 EVAL_CONFIGS: List[Tuple[int, int, int]] = [
-    (7, 15, 15),
     (9, 20, 20),
     (11, 25, 25),
-    (11, 25, 28),  # asymmetric komi check
+    (13, 32, 32),
+    (15, 36, 36),
     (15, 40, 40),
 ]
 
 KOMI_PROBE_CONFIGS: List[Tuple[int, int, int]] = [
     (7, 15, 15),
-    (7, 15, 16),
+    (7, 16, 15),
     (9, 20, 20),
     (9, 20, 22),
     (11, 25, 25),
@@ -48,6 +49,7 @@ def eval_vs_heuristic(
     per_cfg: Dict[str, float] = {}
 
     for c_idx, (n, rb, rw) in enumerate(configs):
+        cfg_sims = scale_sims_for_board_size(num_sims, n, min_sims=min(num_sims, 12))
         cfg_w = 0.0
         for g in range(games_per_config):
             nn_is_black = (g % 2 == 0)
@@ -67,7 +69,7 @@ def eval_vs_heuristic(
                     action, _, _ = search_move(
                         st,
                         eval_fn,
-                        num_sims=num_sims,
+                        num_sims=cfg_sims,
                         parallel_leaves=4,
                         add_noise=False,
                         temperature=temp,
@@ -118,6 +120,7 @@ def eval_vs_model(
     per_cfg: Dict[str, float] = {}
 
     for c_idx, (n, rb, rw) in enumerate(configs):
+        cfg_sims = scale_sims_for_board_size(num_sims, n, min_sims=min(num_sims, 12))
         rb_list = [rb] * games_per_config
         rw_list = [rw] * games_per_config
         a_black = [(g % 2 == 0) for g in range(games_per_config)]
@@ -128,7 +131,7 @@ def eval_vs_model(
             player_a_is_black=a_black,
             eval_fn_a=fn_a,
             eval_fn_b=fn_b,
-            num_sims=num_sims,
+            num_sims=cfg_sims,
             parallel_leaves=4,
             opening_temp_moves=4,
             opening_temp=0.25,

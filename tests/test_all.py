@@ -451,15 +451,20 @@ class TestMCTSAndPipeline(unittest.TestCase):
         self.assertEqual(resolve_active_stage("auto", 1, cu_used=40.0, max_cu=48.0, start_cu=7.5), "stage3")
 
     def test_stage_curriculum_resolution(self) -> None:
-        self.assertEqual(resolve_active_stage("auto", 1, cu_used=5.0, max_cu=48.0), "stage1")
+        self.assertEqual(resolve_active_stage("auto", 1, cu_used=3.0, max_cu=48.0), "stage1")
         self.assertEqual(resolve_active_stage("auto", 1, cu_used=20.0, max_cu=48.0), "stage2")
         self.assertEqual(resolve_active_stage("auto", 1, cu_used=40.0, max_cu=48.0), "stage3")
-        self.assertEqual(resolve_active_stage("auto", 1, cu_used=5.0, max_cu=30.0), "stage1")
+        self.assertEqual(resolve_active_stage("auto", 1, cu_used=3.0, max_cu=30.0), "stage1")
         self.assertEqual(resolve_active_stage("auto", 1, cu_used=15.0, max_cu=30.0), "stage2")
         self.assertEqual(resolve_active_stage("auto", 1, cu_used=25.0, max_cu=30.0), "stage3")
         self.assertEqual(resolve_active_stage("auto", 1, cu_used=0.0, max_cu=0.0), "stage1")
         self.assertEqual(resolve_active_stage("auto", 101, cu_used=0.0, max_cu=0.0), "stage2")
         self.assertEqual(resolve_active_stage("auto", 351, cu_used=0.0, max_cu=0.0), "stage3")
+        # skip_stage1 shifts 45% split to stage2/stage3 directly
+        self.assertEqual(resolve_active_stage("auto", 1, cu_used=10.0, max_cu=30.0, skip_stage1=True), "stage2")
+        self.assertEqual(resolve_active_stage("auto", 1, cu_used=20.0, max_cu=30.0, skip_stage1=True), "stage3")
+        self.assertEqual(resolve_active_stage("auto", 50, cu_used=0.0, max_cu=0.0, skip_stage1=True), "stage2")
+        self.assertEqual(resolve_active_stage("auto", 150, cu_used=0.0, max_cu=0.0, skip_stage1=True), "stage3")
 
     def test_cu_based_stage_and_budget_stop(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -558,9 +563,9 @@ class TestMCTSAndPipeline(unittest.TestCase):
         buckets_15 = sample_game_configs(num_games=50, seed=2, allowed_sizes=[15])
         for rb, rw in buckets_15[15]:
             self.assertGreaterEqual(rb, 24)
-            self.assertLessEqual(rb, 51)
+            self.assertLessEqual(rb, 44)
             self.assertGreaterEqual(rw, 24)
-            self.assertLessEqual(rw, 51)
+            self.assertLessEqual(rw, 44)
 
     def test_score_utility_in_infer_mcts(self) -> None:
         model = CaptureGomokuNet("tiny").eval()
@@ -619,7 +624,7 @@ class TestMCTSAndPipeline(unittest.TestCase):
 
         self.assertEqual(_stage_defaults("stage1")["allowed_sizes"], [7, 9, 11])
         self.assertEqual(_stage_defaults("stage2")["allowed_sizes"], [7, 9, 11, 13, 15])
-        self.assertEqual(_stage_defaults("stage3")["allowed_sizes"], [7, 8, 9, 10, 11, 12, 13, 14, 15])
+        self.assertEqual(_stage_defaults("stage3")["allowed_sizes"], [7, 9, 11, 13, 15])
 
     def test_stage3_dominant_15x15_sampling_and_eval_cadence(self) -> None:
         from capture_gomoku.pipeline import _stage_defaults, STAGE23_WEIGHTS
@@ -627,13 +632,13 @@ class TestMCTSAndPipeline(unittest.TestCase):
         self.assertEqual(_stage_defaults("stage1")["eval_every"], 5)
         self.assertEqual(_stage_defaults("stage2")["eval_every"], 5)
         cfg3 = _stage_defaults("stage3")
-        self.assertEqual(cfg3["eval_every"], 4)
+        self.assertEqual(cfg3["eval_every"], 5)
         self.assertEqual(cfg3["size_weights"], STAGE23_WEIGHTS)
 
         secondary_sizes = set()
         total_15 = 0
         total_all = 0
-        for it in range(1, 17):
+        for it in range(1, 13):
             buckets = sample_game_configs(
                 num_games=int(cfg3["games_per_iter"]),
                 seed=42 + it,
@@ -643,15 +648,15 @@ class TestMCTSAndPipeline(unittest.TestCase):
                 iteration=it,
             )
             self.assertEqual(len(buckets), 2)
-            self.assertEqual(len(buckets.get(15, [])), 96)
+            self.assertEqual(len(buckets.get(15, [])), 98)
             others = [s for s in buckets if s != 15]
             self.assertEqual(len(others), 1)
-            self.assertEqual(len(buckets[others[0]]), 24)
+            self.assertEqual(len(buckets[others[0]]), 42)
             secondary_sizes.add(others[0])
             total_15 += len(buckets[15])
             total_all += sum(len(v) for v in buckets.values())
-        self.assertEqual(secondary_sizes, {7, 8, 9, 10, 11, 12, 13, 14})
-        self.assertEqual(total_15 * 5, total_all * 4)
+        self.assertEqual(secondary_sizes, {7, 9, 11, 13})
+        self.assertEqual(total_15 * 10, total_all * 7)
 
     def test_static_score_utility_never_penalizes_captures(self) -> None:
         model = CaptureGomokuNet("tiny").eval()
@@ -1067,7 +1072,8 @@ class TestMCTSAndPipeline(unittest.TestCase):
         from capture_gomoku.selfplay import _build_cycle_groups
         from capture_gomoku.pipeline import _stage_defaults
         s1_w = _stage_defaults('stage1')['size_weights']
-        s2_w = _stage_defaults('stage2')['size_weights']
+        cfg2 = _stage_defaults('stage2')
+        s2_w = cfg2['size_weights']
 
         # Stage 1 (7, 9, 11 with weights 2.5, 2.5, 2.0): 7 and 9 must have identical long-run frequency
         s1_counts = {7: 0, 9: 0, 11: 0}
@@ -1080,15 +1086,39 @@ class TestMCTSAndPipeline(unittest.TestCase):
         self.assertAlmostEqual(s1_counts[7] / tot1, 2.5 / 7.0, delta=0.03)
         self.assertAlmostEqual(s1_counts[11] / tot1, 2.0 / 7.0, delta=0.03)
 
-        # Stage 2 (7, 9, 11, 13, 15): 7x7 should be ~25% (not 37.5%), 11x11 ~20% (not 12.5%)
+        # _build_cycle_groups respects weights when max <= 0.5
         s2_counts = {7: 0, 9: 0, 11: 0, 13: 0, 15: 0}
         for c in range(10):
-            for grp in _build_cycle_groups([7, 9, 11, 13, 15], s2_w, 2, c):
+            for grp in _build_cycle_groups([7, 9, 11, 13, 15], s1_w, 2, c):
                 for sz in grp:
                     s2_counts[sz] += 1
         tot2 = sum(s2_counts.values())
         self.assertAlmostEqual(s2_counts[7] / tot2, 0.25, delta=0.03)
         self.assertAlmostEqual(s2_counts[11] / tot2, 0.20, delta=0.03)
+
+        # Stage 2 dominant-size branch (15x15 = 55%): exact 88/160 = 55% of games on 15x15
+        secondary_sizes = set()
+        total_15 = 0
+        total_all = 0
+        for it in range(1, 9):
+            buckets = sample_game_configs(
+                num_games=int(cfg2["games_per_iter"]),
+                seed=100 + it,
+                allowed_sizes=list(cfg2["allowed_sizes"]),
+                sizes_per_iter=int(cfg2["sizes_per_iter"]),
+                size_weights=s2_w,
+                iteration=it,
+            )
+            self.assertEqual(len(buckets), 2)
+            self.assertEqual(len(buckets.get(15, [])), 88)
+            others = [s for s in buckets if s != 15]
+            self.assertEqual(len(others), 1)
+            self.assertEqual(len(buckets[others[0]]), 72)
+            secondary_sizes.add(others[0])
+            total_15 += len(buckets[15])
+            total_all += sum(len(v) for v in buckets.values())
+        self.assertEqual(secondary_sizes, {7, 9, 11, 13})
+        self.assertEqual(total_15 * 20, total_all * 11)
 
         # Model forward(include_train_aux=False) omits train-only heads
         model = CaptureGomokuNet("tiny").eval()
@@ -1097,6 +1127,171 @@ class TestMCTSAndPipeline(unittest.TestCase):
         out_inf = model(sp, gf, include_train_aux=False)
         self.assertNotIn("opp_place_logits", out_inf)
         self.assertNotIn("spatial_aux", out_inf)
+
+    def test_out_of_sample_validation_and_masked_value_loss(self) -> None:
+        from capture_gomoku.train import ReplayBuffer, eval_validation_shards, train_steps
+
+        with tempfile.TemporaryDirectory() as tmp:
+            rdir = Path(tmp)
+            n = 7
+            m = 64
+            shard = rdir / "iter_0001_n07.npz"
+            np.savez(
+                shard,
+                n=np.int32(n),
+                spatial=np.zeros((m, 14, n, n), dtype=np.float16),
+                global_feats=np.zeros((m, 24), dtype=np.float32),
+                policies=np.full((m, n * n + NUM_LINE_ACTIONS), 1.0 / (n * n + NUM_LINE_ACTIONS), dtype=np.float16),
+                values=np.where(np.arange(m) % 2 == 0, 1.0, -1.0).astype(np.float32),
+                aux_targets=np.zeros((m, 3), dtype=np.float32),
+                last_place_idx=np.full((m,), -1, dtype=np.int32),
+                phases=np.zeros((m,), dtype=np.int32),
+                train_policy=np.where(np.arange(m) % 3 == 0, 1, 0).astype(np.uint8),
+                opp_move_idx=np.full((m,), -1, dtype=np.int32),
+                ownership=np.zeros((m, n, n), dtype=np.int8),
+            )
+            model = CaptureGomokuNet("tiny").eval()
+            val_stats = eval_validation_shards(
+                model, [str(shard)], torch.device("cpu"), batch_size=16, max_batches=4, seed=7
+            )
+            self.assertIn("val_loss", val_stats)
+            self.assertIn("val_value_loss", val_stats)
+            self.assertIn("val_policy_loss", val_stats)
+            self.assertIn("val_value_acc", val_stats)
+            for v in val_stats.values():
+                self.assertTrue(np.isfinite(v))
+
+            # train_steps handles both mixed and all-zero train_policy masks cleanly
+            buf = ReplayBuffer(max_samples=1000, min_window=100)
+            buf.load_from_dir(rdir)
+            opt = torch.optim.AdamW(model.parameters(), lr=1e-4)
+            ema = CaptureGomokuNet("tiny")
+            tr, _ = train_steps(model, ema, opt, buf, torch.device("cpu"), num_steps=2, batch_size=8, seed=1)
+            self.assertTrue(np.isfinite(tr["train_loss"]))
+            self.assertTrue(np.isfinite(tr["value_loss"]))
+
+            with tempfile.TemporaryDirectory() as tmp2:
+                mpath = run_pipeline(
+                    drive_dir=Path(tmp2),
+                    run_name="val_log_test",
+                    preset="tiny",
+                    mode="smoke",
+                    max_iters=1,
+                    device_str="cpu",
+                    allowed_sizes=[7],
+                    games_per_iter=2,
+                    train_steps_per_iter=2,
+                )
+                rec = json.loads(mpath.read_text(encoding="utf-8").splitlines()[0])
+                self.assertIn("val_value_loss", rec)
+                self.assertIn("val_policy_loss", rec)
+                self.assertIn("val_value_acc", rec)
+                summ = json.loads((mpath.parent / "dashboard_data" / "summary.json").read_text(encoding="utf-8"))
+                self.assertIn("val_value_loss", summ)
+                self.assertIn("val_policy_loss", summ)
+
+    def test_warm_start_init_from_path_and_skip_stage1(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            # 1. Create a source checkpoint with distinct weights
+            src_model = CaptureGomokuNet("tiny")
+            with torch.no_grad():
+                for p in src_model.parameters():
+                    p.fill_(0.123)
+            src_path = tdir / "source_ckpt.pt"
+            torch.save({"model": src_model.state_dict(), "iteration": 99}, src_path)
+
+            # 2. Warm-start new run from src_path with reset_value_head=True
+            run_name = "warm_test"
+            mpath = run_pipeline(
+                drive_dir=tdir,
+                run_name=run_name,
+                preset="tiny",
+                mode="smoke",
+                max_iters=1,
+                device_str="cpu",
+                allowed_sizes=[7],
+                games_per_iter=2,
+                train_steps_per_iter=1,
+                init_from_path=str(src_path),
+                reset_value_head=True,
+            )
+            rec = json.loads(mpath.read_text(encoding="utf-8").splitlines()[0])
+            self.assertEqual(rec["iteration"], 1)
+            ckpt = torch.load(mpath.parent / "checkpoints" / "latest.pt", map_location="cpu", weights_only=False)
+            self.assertEqual(ckpt["iteration"], 1)
+            # Non-value_head weights should stay close to 0.123 (1 tiny training step), while value_head was reset away from 0.123
+            stem_w = ckpt["model"]["spatial_stem.weight"]
+            self.assertTrue(torch.allclose(stem_w, torch.full_like(stem_w, 0.123), atol=0.05))
+            vh_w = ckpt["model"]["value_head.0.weight"]
+            self.assertGreater(float((vh_w - 0.123).abs().max()), 0.01)
+
+            # 3. Subsequent resume must NOT re-load source weights
+            with torch.no_grad():
+                for p in src_model.parameters():
+                    p.fill_(-0.777)
+            torch.save({"model": src_model.state_dict(), "iteration": 100}, src_path)
+            mpath2 = run_pipeline(
+                drive_dir=tdir,
+                run_name=run_name,
+                preset="tiny",
+                mode="smoke",
+                max_iters=2,
+                device_str="cpu",
+                allowed_sizes=[7],
+                games_per_iter=2,
+                train_steps_per_iter=1,
+                init_from_path=str(src_path),
+            )
+            iters = [json.loads(l)["iteration"] for l in mpath2.read_text(encoding="utf-8").splitlines() if l.strip()]
+            self.assertEqual(iters, [1, 2])
+            ckpt2 = torch.load(mpath2.parent / "checkpoints" / "latest.pt", map_location="cpu", weights_only=False)
+            self.assertGreater(float(ckpt2["model"]["spatial_stem.weight"].mean()), -0.5)
+
+    def test_anchor_not_promoted_on_noisy_dip(self) -> None:
+        from unittest import mock
+        from capture_gomoku import pipeline as pl
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # First iter runs normally to initialize anchors/best
+            tdir = Path(tmp)
+            mpath = run_pipeline(
+                drive_dir=tdir,
+                run_name="anchor_test",
+                preset="tiny",
+                mode="smoke",
+                max_iters=1,
+                device_str="cpu",
+                allowed_sizes=[7],
+                games_per_iter=2,
+                train_steps_per_iter=1,
+            )
+            anchors_before = json.loads((mpath.parent / "anchors.json").read_text(encoding="utf-8"))
+
+            # Next iter: promoted_best=True (vs_best=0.70) but vs_anchor=0.52 (< 0.62) -> must NOT advance anchor
+            calls = []
+
+            def fake_eval_vs_model(model_a, model_b, *args, **kwargs):
+                calls.append(1)
+                score = 0.70 if len(calls) % 2 == 1 else 0.52
+                return {"a_wins": int(round(score * 40)), "b_wins": int(round((1.0 - score) * 40)), "draws": 0, "win_score": score, "per_config": {}}
+
+            with mock.patch.object(pl, "eval_vs_model", side_effect=fake_eval_vs_model):
+                mpath_after = run_pipeline(
+                    drive_dir=tdir,
+                    run_name="anchor_test",
+                    preset="tiny",
+                    mode="smoke",
+                    max_iters=2,
+                    device_str="cpu",
+                    allowed_sizes=[7],
+                    games_per_iter=2,
+                    train_steps_per_iter=1,
+                )
+            anchors_after = json.loads((mpath_after.parent / "anchors.json").read_text(encoding="utf-8"))
+            self.assertEqual(len(anchors_after), len(anchors_before))
+            rec2 = json.loads(mpath_after.read_text(encoding="utf-8").splitlines()[1])
+            self.assertTrue(rec2.get("promoted_best"))
 
 
 @unittest.skipUnless(HAS_CPP_ENGINE, "C++ extension _capture_gomoku_cpp not built")

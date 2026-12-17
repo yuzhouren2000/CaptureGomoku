@@ -16,22 +16,19 @@ import torch
 
 from .engine import get_optimal_amp_dtype
 from .eval import EVAL_CONFIGS, eval_vs_heuristic, eval_vs_model, evaluate_opening_komi
-from .github_sync import sync_restore_run, sync_upload_run
+from .github_sync import sync_download_init_checkpoint, sync_restore_run, sync_upload_run
 from .model import CaptureGomokuNet
 from .selfplay import DEFAULT_SIZE_WEIGHTS, generate_selfplay_iteration
-from .train import ReplayBuffer, train_steps
+from .train import ReplayBuffer, eval_validation_shards, train_steps
 
 STAGE1_WEIGHTS: Dict[int, float] = {7: 2.5, 9: 2.5, 11: 2.0, 13: 1.5, 15: 1.5}
+STAGE2_WEIGHTS: Dict[int, float] = {7: 6.0, 9: 10.0, 11: 14.0, 13: 15.0, 15: 55.0}
 STAGE23_WEIGHTS: Dict[int, float] = {
-    7: 2.0,
-    8: 1.0,
-    9: 3.5,
-    10: 1.0,
-    11: 5.0,
-    12: 1.0,
-    13: 5.5,
-    14: 1.0,
-    15: 80.0,
+    7: 4.0,
+    9: 6.0,
+    11: 8.0,
+    13: 12.0,
+    15: 70.0,
 }
 
 
@@ -74,73 +71,73 @@ def _stage_defaults(stage: str) -> Dict[str, object]:
             "temp_moves": 20,
             "late_temp": 0.15,
             "train_steps": 240,
-            "target_sample_reuse": 2.0,
-            "min_train_steps": 80,
-            "max_train_steps": 360,
+            "target_sample_reuse": 1.5,
+            "min_train_steps": 60,
+            "max_train_steps": 300,
             "batch_size": 256,
-            "max_buffer_samples": 180_000,
+            "max_buffer_samples": 240_000,
             "lr": 2.5e-4,
             "eval_every": 5,
             "anchor_every": 10,
             "heur_games_per_cfg": 2,
             "heur_sims": 32,
-            "arena_games_per_cfg": 8,
+            "arena_games_per_cfg": 10,
             "arena_sims": 48,
             "allowed_sizes": [7, 9, 11],
         }
     if stage == "stage2":
         return {
-            "games_per_iter": 192,
+            "games_per_iter": 160,
             "sizes_per_iter": 2,
-            "size_weights": STAGE1_WEIGHTS,
-            "full_sims": 260,
-            "fast_sims": 44,
-            "full_prob": 0.32,
+            "size_weights": STAGE2_WEIGHTS,
+            "full_sims": 220,
+            "fast_sims": 56,
+            "full_prob": 0.30,
             "num_concurrent": 96,
             "parallel_leaves": 4,
             "temp_moves": 16,
             "late_temp": 0.10,
             "train_steps": 320,
-            "target_sample_reuse": 2.0,
-            "min_train_steps": 100,
-            "max_train_steps": 360,
+            "target_sample_reuse": 1.2,
+            "min_train_steps": 60,
+            "max_train_steps": 320,
             "batch_size": 256,
-            "max_buffer_samples": 300_000,
-            "lr": 1.8e-4,
+            "max_buffer_samples": 480_000,
+            "lr": 1.6e-4,
             "eval_every": 5,
             "anchor_every": 15,
             "heur_games_per_cfg": 2,
             "heur_sims": 32,
             "arena_games_per_cfg": 12,
-            "arena_sims": 48,
+            "arena_sims": 64,
             "allowed_sizes": [7, 9, 11, 13, 15],
         }
     if stage == "stage3":
         return {
-            "games_per_iter": 120,
+            "games_per_iter": 140,
             "sizes_per_iter": 2,
             "size_weights": STAGE23_WEIGHTS,
-            "full_sims": 360,
-            "fast_sims": 56,
-            "full_prob": 0.32,
+            "full_sims": 280,
+            "fast_sims": 64,
+            "full_prob": 0.30,
             "num_concurrent": 96,
             "parallel_leaves": 4,
             "temp_moves": 12,
             "late_temp": 0.08,
             "train_steps": 360,
-            "target_sample_reuse": 1.8,
-            "min_train_steps": 90,
-            "max_train_steps": 360,
+            "target_sample_reuse": 1.1,
+            "min_train_steps": 60,
+            "max_train_steps": 320,
             "batch_size": 256,
-            "max_buffer_samples": 360_000,
-            "lr": 1.0e-4,
-            "eval_every": 4,
+            "max_buffer_samples": 600_000,
+            "lr": 1.2e-4,
+            "eval_every": 5,
             "anchor_every": 15,
             "heur_games_per_cfg": 2,
             "heur_sims": 48,
             "arena_games_per_cfg": 12,
-            "arena_sims": 64,
-            "allowed_sizes": [7, 8, 9, 10, 11, 12, 13, 14, 15],
+            "arena_sims": 80,
+            "allowed_sizes": [7, 9, 11, 13, 15],
         }
     if stage == "train":
         return _stage_defaults("stage2")
@@ -183,14 +180,23 @@ def resolve_active_stage(
     cu_used: float = 0.0,
     max_cu: float = 30.0,
     start_cu: float = 0.0,
+    skip_stage1: bool = False,
 ) -> str:
     if mode == "auto":
         if max_cu > 0:
             span = max(1e-6, float(max_cu) - float(start_cu))
             progress = (float(cu_used) - float(start_cu)) / span
-            if progress < 0.25:
+            if skip_stage1:
+                if progress < 0.45:
+                    return "stage2"
+                return "stage3"
+            if progress < 0.15:
                 return "stage1"
-            if progress < 0.73:
+            if progress < 0.55:
+                return "stage2"
+            return "stage3"
+        if skip_stage1:
+            if iteration <= 100:
                 return "stage2"
             return "stage3"
         if iteration <= 100:
@@ -201,12 +207,22 @@ def resolve_active_stage(
     return mode
 
 
-def _compute_lr(it: int, max_iters: int, base_lr: float, mode: str, warmup_iters: int = 5) -> float:
+def _compute_lr(
+    it: int,
+    max_iters: int,
+    base_lr: float,
+    mode: str,
+    warmup_iters: int = 5,
+    cu_progress: Optional[float] = None,
+) -> float:
     if mode == "smoke":
         return base_lr
     if it <= warmup_iters:
         return base_lr * (0.25 + 0.75 * (it / max(1, warmup_iters)))
     if mode == "auto":
+        if cu_progress is not None:
+            p = min(1.0, max(0.0, float(cu_progress)))
+            return base_lr * (0.60 + 0.40 * 0.5 * (1.0 + math.cos(math.pi * p)))
         return base_lr
     progress = (it - warmup_iters) / max(1, max_iters - warmup_iters)
     progress = min(1.0, max(0.0, progress))
@@ -262,10 +278,14 @@ def run_pipeline(
     github_repo: str = "",
     dashboard_repo: str = "",
     sync_every: int = 1,
-    max_replay_shards: int = 80,
+    max_replay_shards: int = 120,
     max_cu: float = 30.0,
     cu_per_hour: Optional[float] = None,
     init_cu_used: float = 0.0,
+    init_from_run: str = "",
+    init_from_path: str = "",
+    skip_stage1: bool = False,
+    reset_value_head: bool = False,
 ) -> Path:
     if device_str is None:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -297,7 +317,7 @@ def run_pipeline(
     model = CaptureGomokuNet(preset=preset).to(device)
     ema_model = copy.deepcopy(model).to(device)
     ema_model.eval()
-    init_lr = lr if lr is not None else float(_stage_defaults(resolve_active_stage(mode, 1))["lr"])
+    init_lr = lr if lr is not None else float(_stage_defaults(resolve_active_stage(mode, 1, skip_stage1=skip_stage1))["lr"])
     decay_params = [p for n, p in model.named_parameters() if p.requires_grad and p.ndim >= 2 and "norm" not in n.lower()]
     no_decay_params = [p for n, p in model.named_parameters() if p.requires_grad and not (p.ndim >= 2 and "norm" not in n.lower())]
     param_groups = [
@@ -345,6 +365,42 @@ def run_pipeline(
         global_step = int(ckpt["global_step"])
         restored_seen_samples = int(ckpt.get("total_seen_samples", 0))
         print(f"Resumed from {latest_path} at iteration {start_iter} (global_step={global_step})")
+    elif init_from_path or init_from_run:
+        # Clean warm-start from another run's weights (fresh optimizer, replay buffer, anchors & iteration counter).
+        src_file: Optional[Path] = None
+        tmp_src = ckpt_dir / "_init_source.pt"
+        if init_from_path:
+            cand = Path(init_from_path)
+            if cand.exists():
+                src_file = cand
+            else:
+                print(f"[WARN] init_from_path not found: {cand}")
+        elif init_from_run and github_repo and gh_token:
+            if sync_download_init_checkpoint(github_repo, init_from_run, tmp_src, gh_token):
+                src_file = tmp_src
+            else:
+                print(f"[WARN] Could not download init checkpoint from release run-{init_from_run}")
+        if src_file is not None:
+            try:
+                src_ckpt = torch.load(src_file, map_location=device, weights_only=False)
+                src_state = src_ckpt.get("ema_model", src_ckpt.get("model"))
+                if src_state is None:
+                    raise ValueError("Source checkpoint missing both ema_model and model state_dict")
+                model.load_state_dict(src_state, strict=True)
+                ema_model.load_state_dict(src_state, strict=True)
+                if reset_value_head:
+                    for layer in model.value_head:
+                        if hasattr(layer, "reset_parameters"):
+                            layer.reset_parameters()
+                    ema_model.value_head.load_state_dict(model.value_head.state_dict())
+                print(
+                    f"Warm-started weights from {src_file} (source_iter={src_ckpt.get('iteration', '?')}, "
+                    f"reset_value_head={reset_value_head})"
+                )
+            except Exception as exc:
+                print(f"[WARN] Failed to warm-start from {src_file}: {exc}")
+            finally:
+                tmp_src.unlink(missing_ok=True)
 
     best_model = CaptureGomokuNet(preset=preset).to(device)
     best_ckpt = None
@@ -465,6 +521,7 @@ def run_pipeline(
                     float(budget["cu_used"]),
                     float(max_cu),
                     float(budget.get("start_cu", 0.0)),
+                    skip_stage1=skip_stage1,
                 )
             )["max_buffer_samples"]
         ),
@@ -495,6 +552,7 @@ def run_pipeline(
             float(budget["cu_used"]),
             float(max_cu),
             float(budget.get("start_cu", 0.0)),
+            skip_stage1=skip_stage1,
         )
         cfg = _stage_defaults(active_stage)
         if allowed_sizes is not None:
@@ -512,7 +570,11 @@ def run_pipeline(
 
         buffer.max_samples = int(cfg["max_buffer_samples"])
         base_lr = lr if lr is not None else float(cfg["lr"])
-        cur_lr = _compute_lr(it, max_iters, base_lr, mode)
+        cu_progress: Optional[float] = None
+        if max_cu > 0:
+            span = max(1e-6, float(max_cu) - float(budget.get("start_cu", 0.0)))
+            cu_progress = (float(budget["cu_used"]) - float(budget.get("start_cu", 0.0))) / span
+        cur_lr = _compute_lr(it, max_iters, base_lr, mode, cu_progress=cu_progress)
         for pg in optimizer.param_groups:
             pg["lr"] = cur_lr
 
@@ -550,6 +612,16 @@ def run_pipeline(
             )
         else:
             active_train_steps = int(cfg["train_steps"])
+
+        # Out-of-sample validation on newly generated shards before training on them
+        val_stats = eval_validation_shards(
+            ema_model,
+            list(sp_stats.get("shard_paths", [])),
+            device,
+            batch_size=int(cfg["batch_size"]),
+            max_batches=16,
+            seed=seed + it,
+        )
 
         tr_stats, global_step = train_steps(
             model=model,
@@ -615,6 +687,12 @@ def run_pipeline(
             "aux_loss": round(float(tr_stats["aux_loss"]), 4),
             "train_samples_per_sec": round(float(tr_stats["samples_per_sec"]), 1),
         }
+        if val_stats:
+            record["val_loss"] = round(float(val_stats["val_loss"]), 4)
+            record["val_policy_loss"] = round(float(val_stats["val_policy_loss"]), 4)
+            record["val_value_loss"] = round(float(val_stats["val_value_loss"]), 4)
+            record["val_aux_loss"] = round(float(val_stats["val_aux_loss"]), 4)
+            record["val_value_acc"] = round(float(val_stats["val_value_acc"]), 4)
 
         do_eval = (it % int(cfg["eval_every"]) == 0) or (it == max_iters) or (it <= 2 and active_stage != "smoke")
         if do_eval:
@@ -668,8 +746,8 @@ def run_pipeline(
             record["elo_estimate"] = round(est_elo, 1)
 
             if (
-                (bool(record.get("promoted_best")) and (it - int(cur_anchor["iteration"]) >= int(cfg["anchor_every"])))
-                or (anc_score >= 0.90 and (it - int(cur_anchor["iteration"]) >= int(cfg["anchor_every"])))
+                (bool(record.get("promoted_best")) and anc_score >= 0.62 and (it - int(cur_anchor["iteration"]) >= int(cfg["anchor_every"])))
+                or (anc_score >= 0.85 and (it - int(cur_anchor["iteration"]) >= int(cfg["anchor_every"])))
                 or (int(cur_anchor["iteration"]) == 0 and it >= 5 and anc_score >= 0.95)
             ):
                 new_a_file = f"anchor_iter_{it:04d}.pt"
@@ -723,6 +801,8 @@ def run_pipeline(
             "train_loss": record["train_loss"],
             "policy_loss": record["policy_loss"],
             "value_loss": record["value_loss"],
+            "val_value_loss": record.get("val_value_loss"),
+            "val_policy_loss": record.get("val_policy_loss"),
             "aux_loss": record["aux_loss"],
             "avg_captures": record["avg_captures"],
             "max_chain_seen": int(komi_stats["max_chain_seen"]),
@@ -748,10 +828,11 @@ def run_pipeline(
             latest_path,
         )
 
+        val_oos_str = f", val_oos={record['val_value_loss']:.4f}" if "val_value_loss" in record else ""
         print(
             f"[Iter {it:03d} | {active_stage}] evals/s={record['sp_evals_per_sec']} | "
             f"games/m={record['sp_games_per_min']} | "
-            f"loss={record['train_loss']:.4f} (pol={record['policy_loss']:.4f}, val={record['value_loss']:.4f}) | "
+            f"loss={record['train_loss']:.4f} (pol={record['policy_loss']:.4f}, val={record['value_loss']:.4f}{val_oos_str}) | "
             f"elo={record.get('elo_estimate', '-')} | vs_heur={record.get('vs_heur_score', '-')} | "
             f"cu={record['cu_used']:.2f}/{record['max_cu']:.1f}"
         )
@@ -810,12 +891,16 @@ def main() -> None:
     parser.add_argument("--num-concurrent", type=int, default=None)
     parser.add_argument("--parallel-leaves", type=int, default=None)
     parser.add_argument("--games-per-iter", type=int, default=None)
-    parser.add_argument("--max-replay-shards", type=int, default=80)
+    parser.add_argument("--max-replay-shards", type=int, default=120)
     parser.add_argument("--compile-mode", type=str, default=None, choices=["none", "default", "reduce-overhead"])
     parser.add_argument("--no-async", action="store_true")
     parser.add_argument("--max-cu", type=float, default=30.0, help="Hard CU budget cap (0 to disable)")
     parser.add_argument("--cu-per-hour", type=float, default=None, help="Override estimated CU/hr burn rate")
     parser.add_argument("--init-cu-used", type=float, default=0.0, help="Initial spent CU if budget.json missing")
+    parser.add_argument("--init-from-run", type=str, default="", help="Warm-start weights from another run's GitHub Release (e.g. main_v3)")
+    parser.add_argument("--init-from-path", type=str, default="", help="Warm-start weights from a local checkpoint .pt file")
+    parser.add_argument("--skip-stage1", action="store_true", help="Skip stage1 in auto curriculum (warm-start directly into stage2/3)")
+    parser.add_argument("--reset-value-head", action="store_true", help="Re-initialize value_head when warm-starting from another run")
     args = parser.parse_args()
 
     run_pipeline(
@@ -839,6 +924,10 @@ def main() -> None:
         max_cu=args.max_cu,
         cu_per_hour=args.cu_per_hour,
         init_cu_used=args.init_cu_used,
+        init_from_run=args.init_from_run,
+        init_from_path=args.init_from_path,
+        skip_stage1=args.skip_stage1,
+        reset_value_head=args.reset_value_head,
     )
 
 
