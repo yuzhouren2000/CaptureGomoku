@@ -3,8 +3,8 @@
     "board": "7x7",
     "reserve_b": 15,
     "reserve_w": 15,
-    "raw_black_win_prob": 0.0454,
-    "mcts_black_win_prob": 0.017,
+    "raw_black_win_prob": 0.0362,
+    "mcts_black_win_prob": 0.0184,
     "pred_stone_diff": 0.0,
     "best_first_move": "(3,3)"
   },
@@ -12,63 +12,63 @@
     "board": "7x7",
     "reserve_b": 16,
     "reserve_w": 15,
-    "raw_black_win_prob": 0.9824,
-    "mcts_black_win_prob": 0.979,
-    "pred_stone_diff": 1.05,
+    "raw_black_win_prob": 0.987,
+    "mcts_black_win_prob": 0.9806,
+    "pred_stone_diff": 1.59,
     "best_first_move": "(3,3)"
   },
   {
     "board": "9x9",
     "reserve_b": 20,
     "reserve_w": 20,
-    "raw_black_win_prob": 0.4431,
-    "mcts_black_win_prob": 0.4962,
-    "pred_stone_diff": 0.11,
+    "raw_black_win_prob": 0.4653,
+    "mcts_black_win_prob": 0.4897,
+    "pred_stone_diff": 0.38,
     "best_first_move": "(4,4)"
   },
   {
     "board": "9x9",
     "reserve_b": 20,
     "reserve_w": 22,
-    "raw_black_win_prob": 0.2088,
-    "mcts_black_win_prob": 0.1181,
-    "pred_stone_diff": -2.14,
+    "raw_black_win_prob": 0.181,
+    "mcts_black_win_prob": 0.109,
+    "pred_stone_diff": -1.83,
     "best_first_move": "(4,4)"
   },
   {
     "board": "11x11",
     "reserve_b": 25,
     "reserve_w": 25,
-    "raw_black_win_prob": 0.4629,
-    "mcts_black_win_prob": 0.4864,
-    "pred_stone_diff": -0.16,
+    "raw_black_win_prob": 0.4718,
+    "mcts_black_win_prob": 0.4815,
+    "pred_stone_diff": 0.05,
     "best_first_move": "(5,5)"
   },
   {
     "board": "11x11",
     "reserve_b": 25,
     "reserve_w": 27,
-    "raw_black_win_prob": 0.1242,
-    "mcts_black_win_prob": 0.0994,
-    "pred_stone_diff": -3.16,
+    "raw_black_win_prob": 0.0992,
+    "mcts_black_win_prob": 0.1,
+    "pred_stone_diff": -2.77,
     "best_first_move": "(5,5)"
   },
   {
     "board": "15x15",
     "reserve_b": 40,
     "reserve_w": 40,
-    "raw_black_win_prob": 0.4937,
-    "mcts_black_win_prob": 0.4959,
-    "pred_stone_diff": 0.56,
+    "raw_black_win_prob": 0.492,
+    "mcts_black_win_prob": 0.4864,
+    "pred_stone_diff": 0.21,
     "best_first_move": "(4,4)"
   },
   {
     "board": "15x15",
     "reserve_b": 40,
     "reserve_w": 43,
-    "raw_black_win_prob": 0.1034,
-    "mcts_black_win_prob": 0.0672,
-    "pred_stone_diff": -3.49,
-    "best_first_move": "(4,10)"
+    "raw_black_win_prob": 0.047,
+    "mcts_black_win_prob": 0.0446,
+    "pred_stone_diff": -3.69,
+    "best_first_move": "(10,10)"
   }
 ]
