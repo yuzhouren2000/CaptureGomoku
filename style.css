@@ -278,7 +278,43 @@ button:hover {
 }
 
 .legend-dashed {
+  height: 0;
+  background: transparent;
   border-top: 3px dashed currentColor;
+}
+
+.legend-dotted {
+  height: 0;
+  background: transparent;
+  border-top: 3px dotted currentColor;
+}
+
+.leg-toggle {
+  cursor: pointer;
+  user-select: none;
+  padding: 2px 6px;
+  border-radius: 6px;
+  transition: opacity 0.15s, background 0.15s;
+}
+
+.leg-toggle:hover {
+  background: rgba(148, 163, 184, 0.12);
+}
+
+.leg-toggle input[type="checkbox"] {
+  margin: 0 2px 0 0;
+  accent-color: var(--accent-blue);
+  cursor: pointer;
+}
+
+.leg-toggle.unchecked {
+  opacity: 0.42;
+}
+
+.replay-toggles {
+  margin: 4px 0 6px;
+  gap: 4px 8px;
+  font-size: 11px;
 }
 
 .performance-panel {

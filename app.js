@@ -29,6 +29,20 @@
   let latestKomiStats = null;
   let latestMetrics = [];
   let playTimer = null;
+  const chartSeriesVisible = {
+    elo: { elo: true, heur: true, best: true },
+    loss: { total: true, policy: true, val_policy: true, value: true, val_value: true, aux: true },
+  };
+  const replaySeriesVisible = {
+    "win-black": true,
+    "win-white": true,
+    "actual-diff-black": true,
+    "actual-diff-white": true,
+    "pred-diff-black": true,
+    "pred-diff-white": true,
+    "pred-rem": true,
+    "actual-rem": true,
+  };
 
   async function fetchJson(path, fallback) {
     try {
@@ -62,7 +76,8 @@
     const roughStep = (max - min) / 4;
     const magnitude = 10 ** Math.floor(Math.log10(roughStep));
     const step = [1, 2, 2.5, 5, 10].find(n => n * magnitude >= roughStep) * magnitude;
-    min = axis.min ?? Math.floor(min / step) * step;
+    const floorMin = axis.nonNegative ? Math.max(0, Math.floor(min / step) * step) : Math.floor(min / step) * step;
+    min = axis.min ?? floorMin;
     max = axis.max ?? Math.ceil(max / step) * step;
     const ticks = [];
     for (let value = Math.ceil(min / step) * step; value <= max + step * 1e-6; value += step) {
@@ -80,30 +95,45 @@
     });
   }
 
-  function renderSvgChart(containerId, seriesList, xValues, { leftAxis, rightAxis }) {
+  function renderSvgChart(containerId, seriesList, xValues, { leftAxis, rightAxis, emptyMsg }) {
     const el = document.getElementById(containerId);
+    if (!seriesList.length) {
+      el.innerHTML = `<div class="empty-msg">${emptyMsg || "请至少勾选一条曲线"}</div>`;
+      return;
+    }
     if (!xValues.length || seriesList.every(s => s.data.every(v => !Number.isFinite(v)))) {
       el.innerHTML = `<div class="empty-msg">等待更多迭代数据...</div>`;
       return;
     }
 
     const W = Math.max(200, el.clientWidth), H = 260;
-    const padL = 60, padR = rightAxis ? 52 : 18, padT = 38, padB = 50;
+    const leftSeries = seriesList.filter(s => s.axis !== "right");
+    const rightSeries = seriesList.filter(s => s.axis === "right");
+    const useLeft = leftSeries.length > 0;
+    const useRight = Boolean(rightAxis && rightSeries.length > 0);
+    const padL = 60, padR = useRight ? 52 : 18, padT = 38, padB = 50;
     const plotW = W - padL - padR, plotH = H - padT - padB;
-    const leftScale = chartAxisScale(leftAxis, seriesList.filter(s => s.axis !== "right"));
-    const rightScale = rightAxis && chartAxisScale(rightAxis, seriesList.filter(s => s.axis === "right"));
+    const leftScale = useLeft ? chartAxisScale(leftAxis, leftSeries) : null;
+    const rightScale = useRight ? chartAxisScale(rightAxis, rightSeries) : null;
     const xMin = Math.min(...xValues), xMax = Math.max(...xValues);
     const xToPx = value => padL + (xMin === xMax ? plotW / 2 : (value - xMin) / (xMax - xMin) * plotW);
     const yToPx = (value, scale) => padT + plotH - (scale.max <= scale.min ? 0.5 : (value - scale.min) / (scale.max - scale.min)) * plotH;
 
-    let axes = `<text class="chart-axis-title" x="16" y="18" fill="${leftAxis.color || "#b8c7dc"}">${leftAxis.label}</text>`;
-    axes += `<path d="M${padL},${padT} V${H - padB} H${W - padR}" fill="none" stroke="#52627a"/>`;
-    leftScale.ticks.forEach(value => {
-      const y = yToPx(value, leftScale);
-      axes += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#283449"/>`;
-      axes += `<text class="chart-tick" x="${padL - 8}" y="${y + 4}" text-anchor="end">${formatChartNumber(value, leftScale.decimals)}</text>`;
-    });
-    if (rightAxis) {
+    let axes = `<path d="M${padL},${padT} V${H - padB} H${W - padR}" fill="none" stroke="#52627a"/>`;
+    if (useLeft) {
+      axes += `<text class="chart-axis-title" x="16" y="18" fill="${leftAxis.color || "#b8c7dc"}">${leftAxis.label}</text>`;
+      leftScale.ticks.forEach(value => {
+        const y = yToPx(value, leftScale);
+        axes += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#283449"/>`;
+        axes += `<text class="chart-tick" x="${padL - 8}" y="${y + 4}" text-anchor="end">${formatChartNumber(value, leftScale.decimals)}</text>`;
+      });
+    } else if (rightScale) {
+      rightScale.ticks.forEach(value => {
+        const y = yToPx(value, rightScale);
+        axes += `<line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="#283449"/>`;
+      });
+    }
+    if (useRight) {
       axes += `<text class="chart-axis-title" x="${W - 8}" y="18" text-anchor="end" fill="#b8c7dc">${rightAxis.label}</text>`;
       axes += `<line x1="${W - padR}" y1="${padT}" x2="${W - padR}" y2="${H - padB}" stroke="#52627a"/>`;
       rightScale.ticks.forEach(value => {
@@ -117,6 +147,7 @@
     let paths = "";
     seriesList.forEach(s => {
       const scale = s.axis === "right" ? rightScale : leftScale;
+      if (!scale) return;
       let d = "";
       const points = [];
       s.data.forEach((value, i) => {
@@ -168,7 +199,7 @@
       const rows = seriesList.map(s => {
         const value = s.data[idx];
         const valueText = Number.isFinite(value) ? `${formatChartNumber(value, s.decimals ?? 2)} ${s.unit}` : "暂无数据";
-        const axisText = rightAxis ? `（${s.axis === "right" ? "右" : "左"}轴）` : "";
+        const axisText = (useLeft && useRight) ? `（${s.axis === "right" ? "右" : "左"}轴）` : "";
         return `<div><span style="color:${s.color}">●</span> ${s.label}${axisText} <b>${valueText}</b></div>`;
       });
       tip.innerHTML = `<div><b>训练轮次 ${xValues[idx]}</b></div>${rows.join("")}`;
@@ -247,9 +278,10 @@
     document.getElementById("kpi-evals").textContent = summary?.sp_evals_per_sec != null ? `${Number(summary.sp_evals_per_sec).toFixed(0)} evals/s` : "--";
     document.getElementById("kpi-gpm").textContent = summary?.sp_games_per_min != null ? `${Number(summary.sp_games_per_min).toFixed(1)} games/min` : "--";
     document.getElementById("kpi-loss").textContent = summary?.train_loss != null ? Number(summary.train_loss).toFixed(3) : "--";
+    const valOos = summary?.val_value_loss ?? latest?.val_value_loss;
     const auxVal = summary?.aux_loss ?? latest?.aux_loss;
     document.getElementById("kpi-loss-sub").textContent = summary?.policy_loss != null
-      ? `pol ${Number(summary.policy_loss).toFixed(3)} / val ${Number(summary.value_loss).toFixed(3)}${auxVal != null ? ` / aux ${Number(auxVal).toFixed(3)}` : ""}`
+      ? `pol ${Number(summary.policy_loss).toFixed(3)} / val ${Number(summary.value_loss).toFixed(3)}${valOos != null ? ` / val_oos ${Number(valOos).toFixed(3)}` : ""}${auxVal != null ? ` / aux ${Number(auxVal).toFixed(3)}` : ""}`
       : "--";
     document.getElementById("kpi-captures").textContent = summary?.avg_captures != null ? `${Number(summary.avg_captures).toFixed(2)} 次/局` : "--";
     document.getElementById("kpi-chain").textContent = `最高连击: ${summary?.max_chain_seen ?? "--"}`;
@@ -261,21 +293,25 @@
     latestChartMetrics = metrics;
     document.getElementById("chart-tooltip").classList.add("hidden");
     const iters = metrics.map(m => m.iteration);
-    renderSvgChart("chart-elo", [
-      { label: "估算 Elo", color: "#34d399", unit: "分", data: metrics.map(m => m.elo_estimate) },
-      { label: "对启发式得分率", color: "#60a5fa", axis: "right", unit: "%", data: metrics.map(m => Number.isFinite(m.vs_heur_score) ? m.vs_heur_score * 100 : null) },
-      { label: "对历史最佳得分率", color: "#fbbf24", axis: "right", unit: "%", dash: "6 3", data: metrics.map(m => Number.isFinite(m.vs_best_score) ? m.vs_best_score * 100 : null) },
-    ], iters, {
+    const eloSeries = [
+      { key: "elo", label: "估算 Elo", color: "#34d399", unit: "分", data: metrics.map(m => m.elo_estimate) },
+      { key: "heur", label: "对启发式得分率", color: "#60a5fa", axis: "right", unit: "%", data: metrics.map(m => Number.isFinite(m.vs_heur_score) ? m.vs_heur_score * 100 : null) },
+      { key: "best", label: "对历史最佳得分率", color: "#fbbf24", axis: "right", unit: "%", dash: "6 3", data: metrics.map(m => Number.isFinite(m.vs_best_score) ? m.vs_best_score * 100 : null) },
+    ].filter(s => chartSeriesVisible.elo[s.key]);
+    renderSvgChart("chart-elo", eloSeries, iters, {
       leftAxis: { label: "估算 Elo（分）", color: "#34d399" },
       rightAxis: { label: "得分率（%）", min: 0, max: 100 },
     });
 
-    renderSvgChart("chart-loss", [
-      { label: "总损失 Total", color: "#f472b6", unit: "", decimals: 4, data: metrics.map(m => m.train_loss) },
-      { label: "策略损失 Policy", color: "#818cf8", unit: "", decimals: 4, data: metrics.map(m => m.policy_loss) },
-      { label: "价值损失 Value", color: "#2dd4bf", unit: "", decimals: 4, data: metrics.map(m => m.value_loss) },
-      { label: "辅助损失 Aux", color: "#fbbf24", unit: "", decimals: 4, data: metrics.map(m => m.aux_loss) },
-    ], iters, { leftAxis: { label: "损失值（无量纲）", min: 0 } });
+    const lossSeries = [
+      { key: "total", label: "总损失 Total", color: "#f472b6", unit: "", decimals: 4, data: metrics.map(m => m.train_loss) },
+      { key: "policy", label: "策略损失 Policy", color: "#818cf8", unit: "", decimals: 4, data: metrics.map(m => m.policy_loss) },
+      { key: "val_policy", label: "验证策略损失 Val Policy", color: "#818cf8", dash: "5 4", unit: "", decimals: 4, data: metrics.map(m => m.val_policy_loss) },
+      { key: "value", label: "价值损失 Value", color: "#2dd4bf", unit: "", decimals: 4, data: metrics.map(m => m.value_loss) },
+      { key: "val_value", label: "验证价值损失 Val Value", color: "#2dd4bf", dash: "5 4", unit: "", decimals: 4, data: metrics.map(m => m.val_value_loss) },
+      { key: "aux", label: "辅助损失 Aux", color: "#fbbf24", unit: "", decimals: 4, data: metrics.map(m => m.aux_loss) },
+    ].filter(s => chartSeriesVisible.loss[s.key]);
+    renderSvgChart("chart-loss", lossSeries, iters, { leftAxis: { label: "损失值（无量纲）", nonNegative: true } });
 
     renderSvgChart("chart-perf", [
       { label: "神经网络评估速度", color: "#38bdf8", unit: "次/秒", data: metrics.map(m => m.sp_evals_per_sec) },
@@ -622,7 +658,7 @@
       }).join("") + '</tbody></table>';
   }
 
-  const replayPlot = { width: 380, height: 146, left: 34, right: 340, top: 32, bottom: 118 };
+  const replayPlot = { width: 380, height: 146, left: 34, right: 340, top: 12, bottom: 118 };
   const replayWinSeries = [
     {
       id: "black",
@@ -659,43 +695,82 @@
       return null;
     }
     if (replayOverlayMode === "diff") {
-      const actualVals = replayAnalysis.map(s => (s && Number.isFinite(s.actualDiff) ? s.actualDiff : null));
-      const predVals = replayAnalysis.map(s => (s && Number.isFinite(s.predDiff) ? s.predDiff : null));
-      const all = actualVals.concat(predVals).filter(Number.isFinite);
-      const maxAbs = Math.max(2, ...all.map(v => Math.abs(v)));
-      const bound = Math.ceil(maxAbs);
-      const series = [
-        { id: "actual-diff", label: "实际子差(B-W)", color: "#fbbf24", dash: "none", hollow: false, values: actualVals, fmt: v => `${v >= 0 ? "+" : ""}${v.toFixed(0)} 子` },
+      const actualBlack = [];
+      const actualWhite = [];
+      const predBlack = [];
+      const predWhite = [];
+      replayAnalysis.forEach((s, i) => {
+        const st = replayTimeline[i];
+        if (!st) {
+          actualBlack.push(undefined);
+          actualWhite.push(undefined);
+          predBlack.push(undefined);
+          predWhite.push(undefined);
+          return;
+        }
+        if (!st.done && st.toPlay !== BLACK) {
+          actualBlack.push(undefined);
+          predBlack.push(undefined);
+        } else {
+          actualBlack.push(s && Number.isFinite(s.actualDiff) ? s.actualDiff : null);
+          predBlack.push(s && Number.isFinite(s.predDiff) ? s.predDiff : null);
+        }
+        if (!st.done && st.toPlay !== WHITE) {
+          actualWhite.push(undefined);
+          predWhite.push(undefined);
+        } else {
+          actualWhite.push(s && Number.isFinite(s.actualDiff) ? -s.actualDiff : null);
+          predWhite.push(s && Number.isFinite(s.predDiff) ? -s.predDiff : null);
+        }
+      });
+      const hasPredBlack = predBlack.some(Number.isFinite);
+      const hasPredWhite = predWhite.some(Number.isFinite);
+      const hasPred = hasPredBlack || hasPredWhite;
+      const allSeries = [
+        { id: "actual-diff-black", label: "黑实际子差", color: "#fbbf24", dash: "2 2", hollow: false, values: actualBlack, fmt: v => `${v >= 0 ? "+" : ""}${v.toFixed(0)} 子` },
+        { id: "actual-diff-white", label: "白实际子差", color: "#fb923c", dash: "2 2", hollow: true, values: actualWhite, fmt: v => `${v >= 0 ? "+" : ""}${v.toFixed(0)} 子` },
       ];
-      if (predVals.some(Number.isFinite)) {
-        series.push({ id: "pred-diff", label: "预测终局子差", color: "#34d399", dash: "3 2", hollow: true, values: predVals, fmt: v => `${v >= 0 ? "+" : ""}${v.toFixed(1)} 子` });
+      if (hasPredBlack) {
+        allSeries.push({ id: "pred-diff-black", label: "黑预测子差", color: "#34d399", dash: "none", hollow: false, values: predBlack, fmt: v => `${v >= 0 ? "+" : ""}${v.toFixed(1)} 子` });
       }
+      if (hasPredWhite) {
+        allSeries.push({ id: "pred-diff-white", label: "白预测子差", color: "#f472b6", dash: "4 3", hollow: true, values: predWhite, fmt: v => `${v >= 0 ? "+" : ""}${v.toFixed(1)} 子` });
+      }
+      const visibleSeries = allSeries.filter(s => replaySeriesVisible[s.id] !== false);
+      const boundRef = visibleSeries.length ? visibleSeries : allSeries;
+      const all = boundRef.flatMap(s => s.values).filter(Number.isFinite);
+      const boundary = Math.max(2, ...all.map(v => Math.abs(v)));
+      const bound = Math.ceil(boundary);
       return {
+        allSeries,
+        series: visibleSeries,
         min: -bound,
         max: bound,
         ticks: [bound, 0, -bound],
         tickFmt: v => (v > 0 ? `+${v}` : `${v}`) + "子",
-        series,
-        missingPredHint: predVals.some(Number.isFinite) ? "" : "（模型预测子差将在下轮新增棋谱中显示）",
+        missingPredHint: hasPred ? "" : "（模型预测子差将在下轮新增棋谱中显示）",
       };
     }
     // "rem" mode
     const predRemVals = replayAnalysis.map(s => (s && Number.isFinite(s.predRem) ? s.predRem : null));
     const actualRemVals = replayAnalysis.map(s => (s && Number.isFinite(s.actualRem) ? s.actualRem : null));
     const hasPredRem = predRemVals.some(Number.isFinite);
-    const maxRem = Math.max(10, ...actualRemVals.filter(Number.isFinite), ...predRemVals.filter(Number.isFinite));
-    const ceilRem = Math.ceil(maxRem / 10) * 10;
-    const series = [];
+    const allSeries = [];
     if (hasPredRem) {
-      series.push({ id: "pred-rem", label: "预测剩步", color: "#c084fc", dash: "none", hollow: false, values: predRemVals, fmt: v => `${Math.round(v)} 步` });
+      allSeries.push({ id: "pred-rem", label: "预测剩步", color: "#c084fc", dash: "none", hollow: false, values: predRemVals, fmt: v => `${Math.round(v)} 步` });
     }
-    series.push({ id: "actual-rem", label: "实际剩步", color: "#94a3b8", dash: "3 3", hollow: true, values: actualRemVals, fmt: v => `${Math.round(v)} 步` });
+    allSeries.push({ id: "actual-rem", label: "实际剩步", color: "#94a3b8", dash: "3 3", hollow: true, values: actualRemVals, fmt: v => `${Math.round(v)} 步` });
+    const visibleSeries = allSeries.filter(s => replaySeriesVisible[s.id] !== false);
+    const boundRef = visibleSeries.length ? visibleSeries : allSeries;
+    const maxRem = Math.max(10, ...boundRef.flatMap(s => s.values).filter(Number.isFinite));
+    const ceilRem = Math.ceil(maxRem / 10) * 10;
     return {
+      allSeries,
+      series: visibleSeries,
       min: 0,
       max: ceilRem,
       ticks: [ceilRem, Math.round(ceilRem / 2), 0],
       tickFmt: v => `${v}步`,
-      series,
       missingPredHint: hasPredRem ? "" : "（旧棋谱未含模型预测剩步，仅显示实际剩步）",
     };
   }
@@ -704,17 +779,62 @@
 
   function renderReplayCurve() {
     const el = document.getElementById("replay-winrate");
+    const togglesEl = document.getElementById("replay-curve-toggles");
     if (!replayTimeline.length) {
       el.textContent = "暂无棋谱数据";
+      if (togglesEl) togglesEl.innerHTML = "";
       return;
     }
     activeRightOverlay = buildRightOverlayConfig();
     if (!replayHasAnalysis && !activeRightOverlay) {
       el.textContent = "这局棋谱未记录逐步胜率";
+      if (togglesEl) togglesEl.innerHTML = "";
       return;
     }
+    const dashClass = dash =>
+      !dash || dash === "none" ? ""
+        : (dash.includes("4") || dash.includes("2")) ? "legend-dashed"
+        : "legend-dotted";
+    const toggleItems = [];
+    if (replayHasAnalysis) {
+      replayWinSeries.forEach(s => {
+        toggleItems.push({ key: `win-${s.id}`, label: s.side, color: s.color, dash: s.dash });
+      });
+    }
+    if (activeRightOverlay) {
+      activeRightOverlay.allSeries.forEach(s => {
+        toggleItems.push({ key: s.id, label: s.label, color: s.color, dash: s.dash });
+      });
+    }
+    if (togglesEl) {
+      togglesEl.innerHTML = toggleItems.map(it => {
+        const checked = replaySeriesVisible[it.key] !== false ? " checked" : "";
+        const uncheckedCls = checked ? "" : " unchecked";
+        const swatchCls = dashClass(it.dash);
+        const swatchStyle = swatchCls ? `color:${it.color}` : `background:${it.color}`;
+        return `<label class="leg-item leg-toggle${uncheckedCls}"><input type="checkbox" data-replay-toggle="${it.key}"${checked} /><i class="${swatchCls}" style="${swatchStyle}"></i>${it.label}</label>`;
+      }).join("");
+      togglesEl.querySelectorAll("[data-replay-toggle]").forEach(chk => {
+        chk.addEventListener("change", () => {
+          replaySeriesVisible[chk.dataset.replayToggle] = chk.checked;
+          chk.closest?.(".leg-toggle")?.classList.toggle("unchecked", !chk.checked);
+          renderReplayCurve();
+          updateReplayCurve(replayAnalysis[currentStep]);
+        });
+      });
+    }
     const { width, height, left, bottom } = replayPlot;
-    const right = activeRightOverlay ? replayPlot.right : 362;
+    const winActive = replayHasAnalysis
+      ? replayWinSeries.map(s => ({ ...s, values: replayAnalysis.map((a, i) => s.val(a, i)) }))
+          .filter(s => s.values.some(Number.isFinite))
+      : [];
+    const visibleWin = winActive.filter(s => replaySeriesVisible[`win-${s.id}`] !== false);
+    const hasRightOverlay = Boolean(activeRightOverlay && activeRightOverlay.series.length > 0);
+    if (!visibleWin.length && !hasRightOverlay) {
+      el.innerHTML = `<div class="empty-msg" style="height:120px">请至少勾选一条曲线</div><div id="winrate-current"></div>`;
+      return;
+    }
+    const right = hasRightOverlay ? replayPlot.right : 362;
     const xAt = i => left + (right - left) * i / Math.max(1, replayTimeline.length - 1);
     const top = replayPlot.top;
     const last = replayTimeline.length - 1;
@@ -724,16 +844,11 @@
         <text x="${left - 4}" y="${y + 3}" text-anchor="end">${rate / 10}%</text>`;
     }).join("");
 
-    const winActive = replayHasAnalysis
-      ? replayWinSeries.map(s => ({ ...s, values: replayAnalysis.map((a, i) => s.val(a, i)) }))
-          .filter(s => s.values.some(Number.isFinite))
-      : [];
-
     const rightMapY = v => {
       const span = Math.max(1e-6, activeRightOverlay.max - activeRightOverlay.min);
       return bottom - (bottom - top) * (v - activeRightOverlay.min) / span;
     };
-    const rightAxisSvg = activeRightOverlay
+    const rightAxisSvg = hasRightOverlay
       ? `<line x1="${right}" x2="${right}" y1="${top}" y2="${bottom}" stroke="#52627a"/>` +
         activeRightOverlay.ticks.map(v => {
           const y = rightMapY(v);
@@ -760,23 +875,12 @@
         <circle id="${dotPrefix}-${s.id}" r="${s.hollow ? 4.5 : 3}" fill="${pointFill}" stroke="${s.color}" stroke-width="1.5" style="display:none"/>`;
     }).join("");
 
-    const winSvg = renderSeriesPaths(winActive, replayYWin, "winrate-dot");
-    const overlaySvg = activeRightOverlay ? renderSeriesPaths(activeRightOverlay.series, rightMapY, "overlay-dot") : "";
-
-    const legendItems = [
-      ...winActive.map(s => ({ label: s.side, color: s.color, dash: s.dash })),
-      ...(activeRightOverlay ? activeRightOverlay.series.map(s => ({ label: s.label, color: s.color, dash: s.dash })) : []),
-    ];
-    const legendSvg = legendItems.map((it, idx) => {
-      const lx = left + (idx % 3) * 110;
-      const ly = 9 + Math.floor(idx / 3) * 12;
-      return `<line x1="${lx}" x2="${lx + 15}" y1="${ly}" y2="${ly}" stroke="${it.color}" stroke-width="2" stroke-dasharray="${it.dash}"/>
-        <text x="${lx + 19}" y="${ly + 3}" font-size="9.5">${it.label}</text>`;
-    }).join("");
+    const winSvg = renderSeriesPaths(visibleWin, replayYWin, "winrate-dot");
+    const overlaySvg = hasRightOverlay ? renderSeriesPaths(activeRightOverlay.series, rightMapY, "overlay-dot") : "";
 
     el.innerHTML = `<svg role="img" aria-label="黑白各自回合胜率与模型预测曲线" viewBox="0 0 ${width} ${height}" fill="#aab9cf" font-size="10">
       ${grid}${rightAxisSvg}<line id="winrate-cursor" y1="${top}" y2="${bottom}" stroke="#fbbf24" stroke-dasharray="3 3"/>
-      ${legendSvg}${overlaySvg}${winSvg}
+      ${overlaySvg}${winSvg}
       <text x="${left}" y="136" text-anchor="middle">0</text><text x="${(left + right) / 2}" y="136" text-anchor="middle">步数</text>
       <text x="${right}" y="136" text-anchor="middle">${last}</text></svg><div id="winrate-current"></div>`;
     const svg = el.querySelector("svg");
@@ -804,26 +908,28 @@
     const cursor = document.getElementById("winrate-cursor");
     const curEl = document.getElementById("winrate-current");
     if (!cursor || !curEl) return;
-    const right = activeRightOverlay ? replayPlot.right : 362;
+    const hasRightOverlay = Boolean(activeRightOverlay && activeRightOverlay.series.length > 0);
+    const right = hasRightOverlay ? replayPlot.right : 362;
     const x = replayPlot.left + (right - replayPlot.left) * currentStep / Math.max(1, replayTimeline.length - 1);
     cursor.setAttribute("x1", x);
     cursor.setAttribute("x2", x);
     const parts = [];
     if (replayHasAnalysis) {
       replayWinSeries.forEach(s => {
+        const visible = replaySeriesVisible[`win-${s.id}`] !== false;
         const value = analysis ? s.val(analysis, currentStep) : null;
         const dot = document.getElementById(`winrate-dot-${s.id}`);
         if (dot) {
-          dot.style.display = Number.isFinite(value) ? "" : "none";
-          if (Number.isFinite(value)) {
+          dot.style.display = (visible && Number.isFinite(value)) ? "" : "none";
+          if (visible && Number.isFinite(value)) {
             dot.setAttribute("cx", x);
             dot.setAttribute("cy", replayYWin(value));
           }
         }
-        if (Number.isFinite(value)) parts.push(`${s.side} ${replayPercent(value)}`);
+        if (visible && Number.isFinite(value)) parts.push(`${s.side} ${replayPercent(value)}`);
       });
     }
-    if (activeRightOverlay) {
+    if (hasRightOverlay) {
       const span = Math.max(1e-6, activeRightOverlay.max - activeRightOverlay.min);
       const rightMapY = v => replayPlot.bottom - (replayPlot.bottom - replayPlot.top) * (v - activeRightOverlay.min) / span;
       activeRightOverlay.series.forEach(s => {
@@ -1071,6 +1177,17 @@
         renderReplayCurve();
         updateReplayCurve(replayAnalysis[currentStep]);
       }
+    });
+  });
+
+  document.querySelectorAll("[data-series-toggle]").forEach(chk => {
+    chk.addEventListener("change", () => {
+      const [chartKey, seriesKey] = chk.dataset.seriesToggle.split(":");
+      if (chartSeriesVisible[chartKey]) {
+        chartSeriesVisible[chartKey][seriesKey] = chk.checked;
+      }
+      chk.closest?.(".leg-toggle")?.classList.toggle("unchecked", !chk.checked);
+      renderCharts(latestChartMetrics);
     });
   });
 
