@@ -62,10 +62,10 @@
       <div class="panel">
         <div class="panel-header">
           <h2>棋力与对局得分率</h2>
-          <div class="legend">
-            <span class="leg-item"><i style="background:#34d399"></i>Elo（左轴）</span>
-            <span class="leg-item"><i style="background:#60a5fa"></i>对启发式（右轴）</span>
-            <span class="leg-item"><i class="legend-dashed" style="color:#fbbf24"></i>对历史最佳（右轴）</span>
+          <div class="legend" data-chart-toggles="elo">
+            <label class="leg-item leg-toggle"><input type="checkbox" data-series-toggle="elo:elo" checked /><i style="background:#34d399"></i>Elo（左轴）</label>
+            <label class="leg-item leg-toggle"><input type="checkbox" data-series-toggle="elo:heur" checked /><i style="background:#60a5fa"></i>对启发式（右轴）</label>
+            <label class="leg-item leg-toggle"><input type="checkbox" data-series-toggle="elo:best" checked /><i class="legend-dashed" style="color:#fbbf24"></i>对历史最佳（右轴）</label>
           </div>
         </div>
         <div id="chart-elo" class="chart-box" aria-describedby="elo-note"></div>
@@ -75,15 +75,17 @@
       <div class="panel">
         <div class="panel-header">
           <h2>训练损失</h2>
-          <div class="legend">
-            <span class="leg-item"><i style="background:#f472b6"></i>总损失 Total</span>
-            <span class="leg-item"><i style="background:#818cf8"></i>策略 Policy</span>
-            <span class="leg-item"><i style="background:#2dd4bf"></i>价值 Value</span>
-            <span class="leg-item"><i style="background:#fbbf24"></i>辅助 Aux</span>
+          <div class="legend" data-chart-toggles="loss">
+            <label class="leg-item leg-toggle"><input type="checkbox" data-series-toggle="loss:total" checked /><i style="background:#f472b6"></i>总损失 Total</label>
+            <label class="leg-item leg-toggle"><input type="checkbox" data-series-toggle="loss:policy" checked /><i style="background:#818cf8"></i>策略 Policy</label>
+            <label class="leg-item leg-toggle"><input type="checkbox" data-series-toggle="loss:val_policy" checked /><i class="legend-dashed" style="color:#818cf8"></i>验证策略 Val Policy</label>
+            <label class="leg-item leg-toggle"><input type="checkbox" data-series-toggle="loss:value" checked /><i style="background:#2dd4bf"></i>价值 Value</label>
+            <label class="leg-item leg-toggle"><input type="checkbox" data-series-toggle="loss:val_value" checked /><i class="legend-dashed" style="color:#2dd4bf"></i>验证价值 Val Value</label>
+            <label class="leg-item leg-toggle"><input type="checkbox" data-series-toggle="loss:aux" checked /><i style="background:#fbbf24"></i>辅助 Aux</label>
           </div>
         </div>
         <div id="chart-loss" class="chart-box" aria-describedby="loss-note"></div>
-        <p id="loss-note" class="chart-note">每轮梯度更新的平均损失。Total = Policy + 0.75 × Value + Aux；Aux 包含终局子差、剩余步数、TD(λ) 估值、对手落子策略与未来空间归属 5 项辅助损失。</p>
+        <p id="loss-note" class="chart-note">每轮梯度更新的平均损失（Total = Policy + 0.30 × Value + Aux）；虚线为新自博弈分片上的样本外验证损失（Val Policy / Val Value），可勾选上方图例单独放大对比。Aux 包含终局子差、剩余步数、TD(λ) 估值、对手落子策略与未来空间归属 5 项辅助损失。</p>
       </div>
 
       <div class="panel performance-panel">
@@ -214,6 +216,7 @@
                 <button type="button" class="seg-btn" data-overlay="none">仅胜率</button>
               </div>
             </div>
+            <div id="replay-curve-toggles" class="legend replay-toggles"></div>
             <div id="replay-winrate" class="replay-winrate">暂无棋谱数据</div>
           </section>
           <div class="move-log" id="move-log"></div>
