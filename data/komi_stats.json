@@ -1,10 +1,10 @@
 {
-  "total_games": 17180,
-  "total_captures": 301661,
+  "total_games": 17320,
+  "total_captures": 304362,
   "max_chain_seen": 6,
   "term_counts": {
     "wiped_out": 0,
-    "reserve_exhausted": 17180,
+    "reserve_exhausted": 17320,
     "board_full": 0,
     "max_plies": 0
   },
@@ -46,63 +46,63 @@
       "draws": 0
     },
     "15x15|equal": {
-      "games": 8398,
-      "black_wins": 4272,
-      "white_wins": 4126,
+      "games": 8469,
+      "black_wins": 4312,
+      "white_wins": 4157,
       "draws": 0
     },
     "15x15|b_plus_1_2": {
-      "games": 446,
-      "black_wins": 358,
+      "games": 450,
+      "black_wins": 362,
       "white_wins": 88,
       "draws": 0
     },
     "15x15|w_plus_3_5": {
-      "games": 485,
+      "games": 489,
       "black_wins": 29,
-      "white_wins": 456,
+      "white_wins": 460,
       "draws": 0
     },
     "15x15|other": {
-      "games": 963,
-      "black_wins": 506,
-      "white_wins": 457,
+      "games": 971,
+      "black_wins": 509,
+      "white_wins": 462,
       "draws": 0
     },
     "15x15|b_plus_3_5": {
-      "games": 483,
-      "black_wins": 453,
+      "games": 487,
+      "black_wins": 457,
       "white_wins": 30,
       "draws": 0
     },
     "15x15|w_plus_1_2": {
-      "games": 459,
-      "black_wins": 100,
-      "white_wins": 359,
+      "games": 466,
+      "black_wins": 102,
+      "white_wins": 364,
       "draws": 0
     },
     "11x11|equal": {
-      "games": 1241,
-      "black_wins": 597,
-      "white_wins": 644,
+      "games": 1276,
+      "black_wins": 621,
+      "white_wins": 655,
       "draws": 0
     },
     "11x11|b_plus_1_2": {
-      "games": 67,
-      "black_wins": 61,
+      "games": 68,
+      "black_wins": 62,
       "white_wins": 6,
       "draws": 0
     },
     "11x11|w_plus_1_2": {
-      "games": 88,
+      "games": 91,
       "black_wins": 20,
-      "white_wins": 68,
+      "white_wins": 71,
       "draws": 0
     },
     "11x11|other": {
-      "games": 126,
+      "games": 129,
       "black_wins": 65,
-      "white_wins": 61,
+      "white_wins": 64,
       "draws": 0
     },
     "11x11|w_plus_3_5": {
