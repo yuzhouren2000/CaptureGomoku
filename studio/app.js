@@ -12,6 +12,7 @@
     },
     window.STUDIO_CONFIG || {}
   );
+  const IS_TOUCH = !!(window.matchMedia && window.matchMedia("(pointer: coarse)").matches);
 
   // ==================== Constants & Rules Engine (1:1 with game_py.py) ====================
   const BLACK = 1, WHITE = -1, EMPTY = 0;
@@ -323,6 +324,7 @@
     aiTimer: null,
     hoverCandidate: null, // {candidate, pv}
     hoverBoardIdx: -1,
+    pendingTap: null, // {idx, nodeId} touch two-tap confirmation
     // Replays & comparison/review
     replays: [],
     compareRows: [],
@@ -364,6 +366,7 @@
     studio.nodeById = new Map([[0, root]]);
     studio.currentNode = root;
     studio.hoverCandidate = null;
+    studio.pendingTap = null;
   }
 
   function addNodeChild(parent, action, desc = "") {
@@ -699,6 +702,9 @@
   function onPositionChanged({ triggerAi = true, fromUser = true } = {}) {
     const node = studio.currentNode;
     if (!node) return;
+    studio.pendingTap = null;
+    const pvTagEl = $("pv-hover-tag");
+    if (pvTagEl && !studio.hoverCandidate) pvTagEl.textContent = "";
     // Update UI immediately
     renderStatus();
     renderAnalysisPanel(node.analysis);
@@ -1201,6 +1207,32 @@
       }
     }
 
+    // Pending tap marker (touch two-tap confirmation)
+    if (studio.pendingTap && studio.pendingTap.nodeId === node.id && !studio.setupMode) {
+      const pIdx = studio.pendingTap.idx;
+      if (pIdx >= 0 && pIdx < n * n) {
+        const [px, py] = boardToPixel(Math.floor(pIdx / n), pIdx % n, n);
+        if (st.phase === PHASE_REMOVE) {
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(px, py, stoneR * 1.12, 0, Math.PI * 2);
+          ctx.strokeStyle = "#fbbf24";
+          ctx.lineWidth = 2.5;
+          ctx.stroke();
+          ctx.restore();
+        } else if (st.board[pIdx] === EMPTY) {
+          drawStone(px, py, stoneR, st.to_play, 0.55, "");
+          ctx.save();
+          ctx.beginPath();
+          ctx.arc(px, py, stoneR * 1.1, 0, Math.PI * 2);
+          ctx.strokeStyle = "#fbbf24";
+          ctx.lineWidth = 2;
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
+    }
+
     // Candidate Bubbles (LizzieYzy style)
     studio.bubbleHit = [];
     if (studio.showCandidates && snap && snap.candidates && !st.done && !studio.setupMode && st.phase !== PHASE_CHOOSE_LINE) {
@@ -1550,6 +1582,7 @@
   // ==================== Board Setup Mode ====================
   function enterSetupMode() {
     studio.setupMode = true;
+    studio.pendingTap = null;
     $("setup-bar").classList.remove("hidden");
     const st = studio.currentNode.state;
     $("setup-size").value = String(st.n);
@@ -1562,6 +1595,7 @@
 
   function exitSetupMode() {
     studio.setupMode = false;
+    studio.pendingTap = null;
     $("setup-bar").classList.add("hidden");
     drawBoard();
     if (studio.ponderEnabled) startPondering();
@@ -1722,7 +1756,7 @@
     });
 
     canvas.addEventListener("mouseleave", () => {
-      if (studio.hoverCandidate) {
+      if (studio.hoverCandidate && !studio.pendingTap) {
         studio.hoverCandidate = null;
         $("pv-hover-tag").textContent = "";
         drawBoard();
@@ -1734,7 +1768,8 @@
       const scaleX = canvas.width / rect.width, scaleY = canvas.height / rect.height;
       const x = (ev.clientX - rect.left) * scaleX;
       const y = (ev.clientY - rect.top) * scaleY;
-      const st = studio.currentNode.state;
+      const node = studio.currentNode;
+      const st = node.state;
       const n = st.n;
 
       if (studio.setupMode) {
@@ -1747,9 +1782,28 @@
         return;
       }
 
+      // On touch devices / phone widths require a second tap to confirm (prevents mis-taps)
+      const tapMode = IS_TOUCH || window.innerWidth <= 760;
+      const samePending = id => !!(studio.pendingTap && studio.pendingTap.nodeId === node.id && studio.pendingTap.idx === id);
+
       // Check bubble click first
       for (const b of studio.bubbleHit) {
         if (Math.hypot(x - b.x, y - b.y) <= b.rad) {
+          if (tapMode) {
+            if (samePending(b.idx)) {
+              studio.pendingTap = null;
+              studio.hoverCandidate = null;
+              $("pv-hover-tag").textContent = "";
+              playMoveOnTree(b.idx, { fromUser: true, triggerAi: true });
+            } else {
+              studio.pendingTap = { idx: b.idx, nodeId: node.id };
+              studio.hoverCandidate = b.candidate;
+              const pvTxt = b.candidate.pv_labels && b.candidate.pv_labels.length ? `: ${b.candidate.pv_labels.join(" → ")}` : "";
+              $("pv-hover-tag").textContent = `预览 ${b.candidate.label}${pvTxt} · 再点一次落子`;
+              drawBoard();
+            }
+            return;
+          }
           playMoveOnTree(b.idx, { fromUser: true, triggerAi: true });
           return;
         }
@@ -1776,6 +1830,26 @@
       // Normal cell click
       const idx = pixelToCell(x, y, n);
       if (idx >= 0) {
+        if (tapMode) {
+          if (samePending(idx)) {
+            studio.pendingTap = null;
+            studio.hoverCandidate = null;
+            $("pv-hover-tag").textContent = "";
+            playMoveOnTree(idx, { fromUser: true, triggerAi: true });
+          } else if (!st.legalActions().includes(idx)) {
+            studio.pendingTap = null;
+            studio.hoverCandidate = null;
+            $("pv-hover-tag").textContent = "此处不可落子";
+            drawBoard();
+          } else {
+            studio.pendingTap = { idx, nodeId: node.id };
+            studio.hoverCandidate = null;
+            const label = actionLabel(idx, n, st.phase, st.last_place_idx);
+            $("pv-hover-tag").textContent = `已选 ${label} · 再点一次落子`;
+            drawBoard();
+          }
+          return;
+        }
         playMoveOnTree(idx, { fromUser: true, triggerAi: true });
       }
     });
