@@ -639,3 +639,19 @@ th {
 .hidden {
   display: none;
 }
+
+@media (max-width: 760px) {
+  .topbar { padding: 10px 12px; position: static; }
+  .topbar h1 { font-size: 16px; }
+  .subtitle { display: none; }
+  .header-meta { gap: 6px; font-size: 12px; width: 100%; }
+  .btn-studio { width: 100%; justify-content: center; padding: 10px 12px; font-size: 14px; order: -1; }
+  .container { padding: 12px 10px 32px; gap: 12px; }
+  .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .kpi-card, .panel { padding: 12px; border-radius: 10px; }
+  .kpi-value { font-size: 20px; }
+  .term-row { grid-template-columns: 80px 1fr 60px; }
+  .players-status { grid-template-columns: 1fr 1fr; }
+  table { font-size: 12px; }
+  th, td { padding: 6px 6px; }
+}
