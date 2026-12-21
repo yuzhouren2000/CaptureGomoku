@@ -960,15 +960,15 @@
     ctx.fillStyle = "#d9b37c";
     ctx.fillRect(0, 0, size, size);
 
-    ctx.strokeStyle = "#5c4324";
-    ctx.lineWidth = 1.1;
+    ctx.strokeStyle = "#4a3218";
+    ctx.lineWidth = 1.35;
     for (let i = 0; i < n; i++) {
       const p = pad + i * cell;
       ctx.beginPath(); ctx.moveTo(pad, p); ctx.lineTo(size - pad, p); ctx.stroke();
       ctx.beginPath(); ctx.moveTo(p, pad); ctx.lineTo(p, size - pad); ctx.stroke();
     }
 
-    ctx.fillStyle = "#5c4324";
+    ctx.fillStyle = "#4a3218";
     ctx.font = "11px sans-serif";
     ctx.textAlign = "center";
     for (let i = 0; i < n; i++) {

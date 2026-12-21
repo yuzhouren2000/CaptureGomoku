@@ -997,15 +997,15 @@
     ctx.fillRect(0, 0, size, size);
 
     // Grid lines
-    ctx.strokeStyle = studio.darkBoard ? "#475569" : "#4a3319";
-    ctx.lineWidth = 1.1;
+    const compact = window.innerWidth <= 760;
+    ctx.strokeStyle = studio.darkBoard ? "#64748b" : "#3d2810";
+    ctx.lineWidth = compact ? 2.2 : 1.4;
     for (let i = 0; i < n; i++) {
-      const [x0, y0] = boardToPixel(0, i, n);
-      const [x1, y1] = boardToPixel(n - 1, i, n);
-      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y0); ctx.stroke();
-      ctx.beginPath(); ctx.moveTo(y0, x0); ctx.lineTo(y0, y1); ctx.stroke();
+      const p = pad + i * cell;
+      ctx.beginPath(); ctx.moveTo(pad, p); ctx.lineTo(size - pad, p); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(p, pad); ctx.lineTo(p, size - pad); ctx.stroke();
     }
-    ctx.lineWidth = 2.2;
+    ctx.lineWidth = compact ? 3.2 : 2.2;
     ctx.strokeRect(pad, pad, (n - 1) * cell, (n - 1) * cell);
 
     // Star points
@@ -1014,24 +1014,26 @@
       n === 11 ? [[2, 2], [2, 8], [5, 5], [8, 2], [8, 8]] :
       n === 9 ? [[2, 2], [2, 6], [4, 4], [6, 2], [6, 6]] :
       n === 7 ? [[3, 3]] : [];
-    ctx.fillStyle = studio.darkBoard ? "#64748b" : "#3d2a13";
+    ctx.fillStyle = studio.darkBoard ? "#94a3b8" : "#3d2810";
+    const starR = compact ? 5.2 : 3.8;
     for (const [sr, sc] of starPts) {
       const [sx, sy] = boardToPixel(sr, sc, n);
-      ctx.beginPath(); ctx.arc(sx, sy, 3.2, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.arc(sx, sy, starR, 0, Math.PI * 2); ctx.fill();
     }
 
     // Coordinates
     if (studio.showCoords) {
-      ctx.fillStyle = studio.darkBoard ? "#94a3b8" : "#4a3319";
-      ctx.font = "bold 12px Segoe UI, sans-serif";
+      ctx.fillStyle = studio.darkBoard ? "#94a3b8" : "#3d2810";
+      const coordFont = compact ? 20 : 14;
+      ctx.font = `bold ${coordFont}px Segoe UI, sans-serif`;
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       for (let i = 0; i < n; i++) {
         const [x, y] = boardToPixel(0, i, n);
-        ctx.fillText(COLS[i], x, 16);
-        ctx.fillText(COLS[i], x, size - 14);
-        ctx.fillText(String(i + 1), 14, y);
-        ctx.fillText(String(i + 1), size - 14, y);
+        ctx.fillText(COLS[i], x, 18);
+        ctx.fillText(COLS[i], x, size - 16);
+        ctx.fillText(String(i + 1), 16, y);
+        ctx.fillText(String(i + 1), size - 16, y);
       }
     }
 
@@ -2075,6 +2077,8 @@
 
     document.querySelectorAll("[data-close]").forEach(btn => { btn.onclick = closeModals; });
     $("modal-backdrop").onclick = ev => { if (ev.target === $("modal-backdrop")) closeModals(); };
+
+    window.addEventListener("resize", () => { if (studio.currentNode) drawBoard(); });
 
     // Keyboard shortcuts (LizzieYzy style)
     window.addEventListener("keydown", ev => {
