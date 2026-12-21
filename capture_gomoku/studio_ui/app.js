@@ -1,0 +1,1939 @@
+(function () {
+  "use strict";
+
+  // ==================== Constants & Rules Engine (1:1 with game_py.py) ====================
+  const BLACK = 1, WHITE = -1, EMPTY = 0;
+  const PHASE_PLACE = 0, PHASE_CHOOSE_LINE = 1, PHASE_REMOVE = 2;
+  const TERM_NONE = 0, TERM_WIPED_OUT = 1, TERM_RESERVE_EXHAUSTED = 2, TERM_BOARD_FULL = 3, TERM_MAX_PLIES = 4;
+  const NUM_LINE_ACTIONS = 20;
+  const AXES = [[0, 1], [1, 0], [1, 1], [1, -1]];
+  const COLS = "ABCDEFGHIJKLMNOPQRS";
+
+  function coordLabel(r, c) {
+    return `${COLS[c]}${r + 1}`;
+  }
+
+  function lineCoordsFor(action, n, phase, lastPlace) {
+    if (phase !== PHASE_CHOOSE_LINE) return null;
+    const nn = n * n;
+    const lineIdx = action - nn;
+    if (lineIdx < 0 || lineIdx >= NUM_LINE_ACTIONS || lastPlace < 0) return null;
+    const axis = Math.floor(lineIdx / 5), offset = lineIdx % 5;
+    const [dr, dc] = AXES[axis];
+    const r0 = Math.floor(lastPlace / n), c0 = lastPlace % n;
+    const coords = [];
+    for (let k = 0; k < 5; k++) {
+      coords.push([r0 + (k - offset) * dr, c0 + (k - offset) * dc]);
+    }
+    return coords;
+  }
+
+  function actionLabel(action, n, phase, lastPlace) {
+    const nn = n * n;
+    if (phase === PHASE_CHOOSE_LINE && action >= nn) {
+      const coords = lineCoordsFor(action, n, phase, lastPlace);
+      if (coords) {
+        const a = coordLabel(coords[0][0], coords[0][1]);
+        const b = coordLabel(coords[4][0], coords[4][1]);
+        return `选线 ${a}-${b}`;
+      }
+      return `选线#${action - nn}`;
+    }
+    const r = Math.floor(action / n), c = action % n;
+    const base = coordLabel(r, c);
+    return phase === PHASE_REMOVE ? `移除 ${base}` : base;
+  }
+
+  class GameState {
+    constructor(n = 15, rb = 40, rw = 40) {
+      this.n = n;
+      this.init_rb = rb;
+      this.init_rw = rw;
+      this.board = new Array(n * n).fill(EMPTY);
+      this.to_play = BLACK;
+      this.phase = PHASE_PLACE;
+      this.reserve_black = rb;
+      this.reserve_white = rw;
+      this.on_board_black = 0;
+      this.on_board_white = 0;
+      this.empty_count = n * n;
+      this.last_place_idx = -1;
+      this.candidate_lines_mask = 0;
+      this.is_bonus_move = false;
+      this.chain_length = 0;
+      this.total_captures = 0;
+      this.max_chain = 0;
+      this.ply = 0;
+      this.done = false;
+      this.winner = EMPTY;
+      this.term_reason = TERM_NONE;
+    }
+
+    clone() {
+      const s = new GameState(this.n, this.init_rb, this.init_rw);
+      s.board = this.board.slice();
+      s.to_play = this.to_play;
+      s.phase = this.phase;
+      s.reserve_black = this.reserve_black;
+      s.reserve_white = this.reserve_white;
+      s.on_board_black = this.on_board_black;
+      s.on_board_white = this.on_board_white;
+      s.empty_count = this.empty_count;
+      s.last_place_idx = this.last_place_idx;
+      s.candidate_lines_mask = this.candidate_lines_mask;
+      s.is_bonus_move = this.is_bonus_move;
+      s.chain_length = this.chain_length;
+      s.total_captures = this.total_captures;
+      s.max_chain = this.max_chain;
+      s.ply = this.ply;
+      s.done = this.done;
+      s.winner = this.winner;
+      s.term_reason = this.term_reason;
+      return s;
+    }
+
+    toBackend() {
+      return {
+        n: this.n,
+        init_rb: this.init_rb,
+        init_rw: this.init_rw,
+        board: this.board,
+        to_play: this.to_play,
+        phase: this.phase,
+        reserve_black: this.reserve_black,
+        reserve_white: this.reserve_white,
+        on_board_black: this.on_board_black,
+        on_board_white: this.on_board_white,
+        empty_count: this.empty_count,
+        last_place_idx: this.last_place_idx,
+        candidate_lines_mask: this.candidate_lines_mask,
+        is_bonus_move: this.is_bonus_move,
+        chain_length: this.chain_length,
+        total_captures: this.total_captures,
+        max_chain: this.max_chain,
+        ply: this.ply,
+        done: this.done,
+        winner: this.winner,
+        term_reason: this.term_reason,
+      };
+    }
+
+    getReserve(p) { return p === BLACK ? this.reserve_black : this.reserve_white; }
+    setReserve(p, v) { if (p === BLACK) this.reserve_black = v; else this.reserve_white = v; }
+    getOnBoard(p) { return p === BLACK ? this.on_board_black : this.on_board_white; }
+    setOnBoard(p, v) { if (p === BLACK) this.on_board_black = v; else this.on_board_white = v; }
+
+    countDir(r, c, dr, dc, color) {
+      const n = this.n, b = this.board;
+      let cnt = 0, rr = r + dr, cc = c + dc;
+      while (rr >= 0 && rr < n && cc >= 0 && cc < n && b[rr * n + cc] === color) {
+        cnt++; rr += dr; cc += dc;
+      }
+      return cnt;
+    }
+
+    resolveLine(lineIdx) {
+      const n = this.n, me = this.to_play, opp = -me;
+      const axis = Math.floor(lineIdx / 5), offset = lineIdx % 5;
+      const [dr, dc] = AXES[axis];
+      const r0 = Math.floor(this.last_place_idx / n), c0 = this.last_place_idx % n;
+      for (let k = 0; k < 5; k++) {
+        const rr = r0 + (k - offset) * dr, cc = c0 + (k - offset) * dc;
+        this.board[rr * n + cc] = EMPTY;
+      }
+      this.setOnBoard(me, this.getOnBoard(me) - 5);
+      this.setReserve(me, this.getReserve(me) + 5);
+      this.empty_count += 5;
+      this.candidate_lines_mask = 0;
+      this.total_captures += 1;
+
+      if (this.getOnBoard(opp) > 0) {
+        this.phase = PHASE_REMOVE;
+      } else {
+        const oppRes = this.getReserve(opp);
+        if (oppRes > 0) this.setReserve(opp, oppRes - 1);
+        if (this.getOnBoard(opp) + this.getReserve(opp) === 0) {
+          this.done = true;
+          this.winner = me;
+          this.term_reason = TERM_WIPED_OUT;
+        } else {
+          this.phase = PHASE_PLACE;
+          this.is_bonus_move = true;
+          this.chain_length += 1;
+          if (this.chain_length > this.max_chain) this.max_chain = this.chain_length;
+        }
+      }
+    }
+
+    legalActions() {
+      if (this.done) return [];
+      const nn = this.n * this.n;
+      if (this.phase === PHASE_PLACE) {
+        if (this.getReserve(this.to_play) <= 0) return [];
+        const res = [];
+        for (let i = 0; i < nn; i++) if (this.board[i] === EMPTY) res.push(i);
+        return res;
+      }
+      if (this.phase === PHASE_CHOOSE_LINE) {
+        const res = [];
+        for (let i = 0; i < NUM_LINE_ACTIONS; i++) {
+          if ((this.candidate_lines_mask >> i) & 1) res.push(nn + i);
+        }
+        return res;
+      }
+      if (this.phase === PHASE_REMOVE) {
+        const opp = -this.to_play, res = [];
+        for (let i = 0; i < nn; i++) if (this.board[i] === opp) res.push(i);
+        return res;
+      }
+      return [];
+    }
+
+    step(action) {
+      if (this.done) throw new Error("Game finished");
+      const nn = this.n * this.n;
+      const me = this.to_play, opp = -me;
+      this.ply += 1;
+
+      if (this.phase === PHASE_PLACE) {
+        if (action < 0 || action >= nn || this.board[action] !== EMPTY) throw new Error("Invalid place");
+        if (this.getReserve(me) <= 0) throw new Error("No reserve");
+        this.board[action] = me;
+        this.setReserve(me, this.getReserve(me) - 1);
+        this.setOnBoard(me, this.getOnBoard(me) + 1);
+        this.empty_count -= 1;
+        this.last_place_idx = action;
+
+        const r = Math.floor(action / this.n), c = action % this.n;
+        let cmask = 0;
+        for (let a = 0; a < 4; a++) {
+          const [dr, dc] = AXES[a];
+          const neg = this.countDir(r, c, -dr, -dc, me);
+          const pos = this.countDir(r, c, dr, dc, me);
+          if (neg + 1 + pos >= 5) {
+            const lo = Math.max(0, 4 - pos), hi = Math.min(4, neg);
+            for (let off = lo; off <= hi; off++) cmask |= (1 << (a * 5 + off));
+          }
+        }
+        if (cmask === 0) {
+          this.candidate_lines_mask = 0;
+          this.to_play = opp;
+          this.phase = PHASE_PLACE;
+          this.is_bonus_move = false;
+          this.chain_length = 0;
+          if (this.getReserve(opp) + this.getOnBoard(opp) === 0) {
+            this.done = true; this.winner = me; this.term_reason = TERM_WIPED_OUT;
+          } else if (this.empty_count === 0) {
+            this.done = true; this.term_reason = TERM_BOARD_FULL;
+            this.winner = this.reserve_black > this.reserve_white ? BLACK : (this.reserve_white > this.reserve_black ? WHITE : EMPTY);
+          } else if (this.getReserve(opp) === 0) {
+            this.done = true; this.winner = me; this.term_reason = TERM_RESERVE_EXHAUSTED;
+          }
+        } else {
+          this.candidate_lines_mask = cmask;
+          if (popcount(maskLow32(cmask)) === 1) {
+            let idx = 0;
+            for (let i = 0; i < NUM_LINE_ACTIONS; i++) if ((cmask >> i) & 1) { idx = i; break; }
+            this.resolveLine(idx);
+          } else {
+            this.phase = PHASE_CHOOSE_LINE;
+          }
+        }
+        return;
+      }
+
+      if (this.phase === PHASE_CHOOSE_LINE) {
+        const lineIdx = action - nn;
+        if (lineIdx < 0 || lineIdx >= NUM_LINE_ACTIONS || !((this.candidate_lines_mask >> lineIdx) & 1)) {
+          throw new Error("Invalid line choice");
+        }
+        this.resolveLine(lineIdx);
+        return;
+      }
+
+      if (this.phase === PHASE_REMOVE) {
+        if (action < 0 || action >= nn || this.board[action] !== opp) throw new Error("Invalid remove");
+        this.board[action] = EMPTY;
+        this.setOnBoard(opp, this.getOnBoard(opp) - 1);
+        this.empty_count += 1;
+        if (this.getOnBoard(opp) + this.getReserve(opp) === 0) {
+          this.done = true; this.winner = me; this.term_reason = TERM_WIPED_OUT;
+        } else {
+          this.phase = PHASE_PLACE;
+          this.is_bonus_move = true;
+          this.chain_length += 1;
+          if (this.chain_length > this.max_chain) this.max_chain = this.chain_length;
+        }
+        return;
+      }
+    }
+  }
+
+  function maskLow32(x) { return (x & 0x3fffff); }
+  function popcount(x) { let c = 0; while (x) { c += x & 1; x >>>= 1; } return c; }
+
+  // ==================== Global Studio State ====================
+  const studio = {
+    models: [],
+    presets: [],
+    modelById: {},
+    ws: null,
+    wsConnected: false,
+    wsRetryTimer: null,
+    reqSeq: 1,
+    pendingAiReqId: null,
+    // Variation tree
+    nodes: [],
+    nodeById: new Map(),
+    currentNode: null,
+    // Overlays & display
+    showCandidates: true,
+    showPvPreview: true,
+    showOwnership: true,
+    showRawPolicy: false,
+    showOppPolicy: false,
+    showCoords: true,
+    showLastMove: true,
+    darkBoard: false,
+    moveNumMode: "last5",
+    showChartWr: true,
+    showChartDiff: true,
+    // Analysis & match control
+    ponderEnabled: true,
+    autoPlay: false,
+    setupMode: false,
+    setupTool: "black",
+    batchBusy: false,
+    aiBusy: false,
+    aiTimer: null,
+    hoverCandidate: null, // {candidate, pv}
+    hoverBoardIdx: -1,
+    // Replays & comparison/review
+    replays: [],
+    compareRows: [],
+    compareReqId: null,
+    reviewReqId: null,
+    reviewPlies: [],
+    reviewNodes: [],
+    // Board geometry
+    pad: 42,
+    cell: 46,
+    bubbleHit: [],
+    // Cache
+    lastAnalysisNode: null,
+  };
+
+  // ==================== DOM Helpers ====================
+  const $ = id => document.getElementById(id);
+  const canvas = $("board-canvas");
+  const ctx = canvas.getContext("2d");
+  const treeCanvas = $("tree-canvas");
+  const tctx = treeCanvas.getContext("2d");
+  const chartCanvas = $("eval-chart");
+  const cctx = chartCanvas.getContext("2d");
+
+  // ==================== Variation Tree Management ====================
+  function initTree(initialState, desc = "开局") {
+    const root = {
+      id: 0,
+      parent: null,
+      children: [],
+      action: -1,
+      label: "开局",
+      state: initialState,
+      analysis: null,
+      moveNumber: 0,
+      desc,
+    };
+    studio.nodes = [root];
+    studio.nodeById = new Map([[0, root]]);
+    studio.currentNode = root;
+    studio.hoverCandidate = null;
+  }
+
+  function addNodeChild(parent, action, desc = "") {
+    const st = parent.state.clone();
+    const lbl = actionLabel(action, st.n, st.phase, st.last_place_idx);
+    st.step(action);
+    const child = {
+      id: studio.nodes.length,
+      parent,
+      children: [],
+      action,
+      label: lbl,
+      state: st,
+      analysis: null,
+      moveNumber: parent.moveNumber + 1,
+      desc: desc || `${st.to_play === BLACK ? "白" : "黑"} ${lbl}`,
+    };
+    parent.children.push(child);
+    studio.nodes.push(child);
+    studio.nodeById.set(child.id, child);
+    return child;
+  }
+
+  function playMoveOnTree(action, opts = {}) {
+    if (studio.setupMode) return;
+    const cur = studio.currentNode;
+    if (!cur || cur.state.done) return;
+    // Check legal
+    const legal = cur.state.legalActions();
+    if (!legal.includes(action)) return;
+    // Follow existing child if already explored
+    let next = cur.children.find(ch => ch.action === action);
+    if (!next) {
+      next = addNodeChild(cur, action, opts.desc || "");
+    }
+    studio.currentNode = next;
+    studio.hoverCandidate = null;
+    onPositionChanged({ triggerAi: opts.triggerAi !== false, fromUser: opts.fromUser !== false });
+  }
+
+  function jumpToNode(node) {
+    if (!node) return;
+    studio.currentNode = node;
+    studio.hoverCandidate = null;
+    onPositionChanged({ triggerAi: false, fromUser: false });
+  }
+
+  function undoMove() {
+    if (studio.currentNode && studio.currentNode.parent) {
+      jumpToNode(studio.currentNode.parent);
+    }
+  }
+
+  function navigateStep(delta) {
+    const cur = studio.currentNode;
+    if (!cur) return;
+    if (delta < 0 && cur.parent) {
+      jumpToNode(cur.parent);
+    } else if (delta > 0 && cur.children.length > 0) {
+      jumpToNode(cur.children[0]);
+    }
+  }
+
+  function navigateSibling(dir) {
+    const cur = studio.currentNode;
+    if (!cur || !cur.parent || cur.parent.children.length <= 1) return;
+    const sibs = cur.parent.children;
+    const idx = sibs.indexOf(cur);
+    const nextIdx = (idx + dir + sibs.length) % sibs.length;
+    jumpToNode(sibs[nextIdx]);
+  }
+
+  function getMainLineNodes() {
+    const line = [];
+    let cur = studio.nodes[0];
+    while (cur) {
+      line.push(cur);
+      cur = cur.children.length > 0 ? cur.children[0] : null;
+    }
+    return line;
+  }
+
+  function getCurrentPath() {
+    const path = [];
+    let cur = studio.currentNode;
+    while (cur) { path.unshift(cur); cur = cur.parent; }
+    return path;
+  }
+
+  // ==================== WebSocket Communication ====================
+  function connectWs() {
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${proto}//${location.host}/ws`);
+    studio.ws = ws;
+
+    ws.onopen = () => {
+      studio.wsConnected = true;
+      const pill = $("ws-pill");
+      pill.textContent = "已连接";
+      pill.className = "pill pill-ok";
+      if (studio.ponderEnabled) startPondering();
+    };
+    ws.onclose = () => {
+      studio.wsConnected = false;
+      const pill = $("ws-pill");
+      pill.textContent = "已断开，重连中...";
+      pill.className = "pill pill-err";
+      clearTimeout(studio.wsRetryTimer);
+      studio.wsRetryTimer = setTimeout(connectWs, 1500);
+    };
+    ws.onerror = () => {};
+    ws.onmessage = ev => {
+      try {
+        const msg = JSON.parse(ev.data);
+        handleWsMessage(msg);
+      } catch (err) {
+        console.error("WS parse error", err);
+      }
+    };
+  }
+
+  function wsSend(payload) {
+    if (studio.ws && studio.ws.readyState === WebSocket.OPEN) {
+      studio.ws.send(JSON.stringify(payload));
+    }
+  }
+
+  function startPondering() {
+    if (!studio.wsConnected || !studio.currentNode || studio.setupMode) return;
+    const st = studio.currentNode.state;
+    if (st.done) {
+      wsSend({ type: "ponder_stop" });
+      return;
+    }
+    if (studio.batchBusy || studio.aiBusy) return;
+    const modelId = $("engine-select").value || "lv10";
+    const maxVisits = Number($("engine-max-visits").value || 4000);
+    wsSend({
+      type: "ponder_start",
+      model_id: modelId,
+      state: st.toBackend(),
+      max_visits: maxVisits,
+      score_utility_weight: 0.15,
+    });
+  }
+
+  function stopPondering() {
+    wsSend({ type: "ponder_stop" });
+  }
+
+  function handleWsMessage(msg) {
+    if (msg.type === "ponder_update") {
+      const node = studio.currentNode;
+      if (node) {
+        node.analysis = msg;
+        if (msg.model_id !== $("engine-select").value) return;
+      }
+      renderAnalysisPanel(msg);
+      drawBoard();
+      drawChart();
+      drawTree();
+    } else if (msg.type === "ai_move_result") {
+      if (msg.req_id !== studio.pendingAiReqId) return;
+      studio.aiBusy = false;
+      const res = msg.result || {};
+      if (res.error || res.action === undefined || res.action < 0) {
+        renderAnalysisPanel(studio.currentNode && studio.currentNode.analysis);
+        return;
+      }
+      // Record AI metadata on new node
+      playMoveOnTree(res.action, {
+        triggerAi: studio.autoPlay,
+        fromUser: false,
+        desc: `${res.label} (${res.visits || 0} visits)`,
+      });
+      const cur = studio.currentNode;
+      if (cur && res.top_candidates && res.top_candidates.length > 0) {
+        // Seed initial analysis snapshot while pondering continues
+        cur.analysis = {
+          model_id: $("engine-select").value,
+          to_play: cur.parent ? cur.parent.state.to_play : cur.state.to_play,
+          n: cur.state.n,
+          phase: cur.parent ? cur.parent.state.phase : cur.state.phase,
+          done: cur.state.done,
+          visits: res.visits || 0,
+          raw_win_black: res.winrate_black ?? 0.5,
+          mcts_win_black: res.winrate_black ?? 0.5,
+          pred_diff_black: res.score_diff_black ?? 0,
+          pred_rem: 0,
+          evals_per_sec: 0,
+          candidates: res.top_candidates,
+          main_pv: res.top_candidates[0].pv || [],
+          main_pv_labels: res.top_candidates[0].pv_labels || [],
+          raw_policy: null,
+          ownership: null,
+          opp_policy: null,
+          has_ownership: false,
+          has_opp_policy: false,
+        };
+        renderAnalysisPanel(cur.analysis);
+        drawBoard();
+        drawChart();
+        drawTree();
+      }
+      if (studio.autoPlay && !cur.state.done) {
+        scheduleAiIfNeeded();
+      } else if (studio.ponderEnabled && !studio.autoPlay) {
+        startPondering();
+      }
+    } else if (msg.type === "compare_progress") {
+      if (msg.req_id !== studio.compareReqId) return;
+      studio.compareRows.push(msg.row);
+      $("compare-status").textContent = `已完成 ${msg.done} / ${msg.total}`;
+      $("compare-progress-bar").style.width = `${Math.round((msg.done / Math.max(1, msg.total)) * 100)}%`;
+      renderCompareTableAndChart();
+    } else if (msg.type === "compare_done") {
+      if (msg.req_id !== studio.compareReqId) return;
+      studio.batchBusy = false;
+      studio.compareRows = msg.rows || studio.compareRows;
+      $("compare-status").textContent = `对比完成 (${studio.compareRows.length} 个模型)`;
+      $("compare-progress-bar").style.width = "100%";
+      renderCompareTableAndChart();
+    } else if (msg.type === "analyze_game_progress") {
+      if (msg.req_id !== studio.reviewReqId) return;
+      studio.reviewPlies.push(msg.entry);
+      $("review-status").textContent = `复盘进度 ${msg.done} / ${msg.total} (第 ${msg.done - 1} 手)`;
+      $("review-progress-bar").style.width = `${Math.round((msg.done / Math.max(1, msg.total)) * 100)}%`;
+      renderReviewRow(msg.entry, studio.reviewPlies.length - 1);
+    } else if (msg.type === "analyze_game_done") {
+      if (msg.req_id !== studio.reviewReqId) return;
+      studio.batchBusy = false;
+      studio.reviewPlies = msg.plies || studio.reviewPlies;
+      $("review-status").textContent = `复盘完成，共 ${studio.reviewPlies.length} 手`;
+      $("review-progress-bar").style.width = "100%";
+      renderReviewTable();
+      renderReviewSummary();
+      // Attach analyzed winrates back to main-line tree nodes for chart
+      const mainNodes = studio.reviewNodes;
+      for (let i = 0; i < studio.reviewPlies.length && i < mainNodes.length; i++) {
+        const entry = studio.reviewPlies[i];
+        if (!mainNodes[i].analysis) mainNodes[i].analysis = {};
+        mainNodes[i].analysis.mcts_win_black = entry.win_black;
+        mainNodes[i].analysis.raw_win_black = entry.raw_win_black;
+        mainNodes[i].analysis.pred_diff_black = entry.pred_diff_black;
+      }
+      drawChart();
+      drawTree();
+    } else if (msg.type === "error") {
+      console.error("Server error:", msg.message);
+    }
+  }
+
+  // ==================== Position Change Orchestration ====================
+  function onPositionChanged({ triggerAi = true, fromUser = true } = {}) {
+    const node = studio.currentNode;
+    if (!node) return;
+    // Update UI immediately
+    renderStatus();
+    renderAnalysisPanel(node.analysis);
+    drawBoard();
+    drawTree();
+    drawChart();
+    if (studio.setupMode) return;
+
+    if (studio.ponderEnabled && !studio.autoPlay) {
+      startPondering();
+    } else if (studio.ponderEnabled && studio.autoPlay) {
+      // Pondering can still run while waiting if human turn, or AI move will use same engine
+      if (!isAiSide(node.state.to_play)) startPondering();
+    }
+
+    if (triggerAi && !node.state.done) {
+      const spec = getSideSpec(node.state.to_play);
+      if (isAiId(spec.id)) {
+        if (studio.autoPlay || fromUser) {
+          scheduleAiIfNeeded();
+        }
+      }
+    }
+  }
+
+  function isAiId(id) {
+    return id && id !== "human";
+  }
+
+  function getSideSpec(side) {
+    if (side === BLACK) {
+      return { id: $("black-select").value, sims: Number($("black-sims").value || 128) };
+    }
+    return { id: $("white-select").value, sims: Number($("white-sims").value || 128) };
+  }
+
+  function isAiSide(side) {
+    return isAiId(getSideSpec(side).id);
+  }
+
+  function scheduleAiIfNeeded() {
+    clearTimeout(studio.aiTimer);
+    if (studio.setupMode || studio.batchBusy || studio.aiBusy) return;
+    const node = studio.currentNode;
+    if (!node || node.state.done) return;
+    const side = node.state.to_play;
+    const spec = getSideSpec(side);
+    if (!isAiId(spec.id)) return;
+    studio.aiTimer = setTimeout(() => requestAiMove(spec), studio.autoPlay ? 180 : 60);
+  }
+
+  function requestAiMove(spec) {
+    if (!studio.wsConnected || studio.setupMode || studio.batchBusy || studio.aiBusy) return;
+    const node = studio.currentNode;
+    if (!node || node.state.done) return;
+    studio.aiBusy = true;
+    studio.pendingAiReqId = studio.reqSeq++;
+    stopPondering();
+    wsSend({
+      type: "ai_move",
+      req_id: studio.pendingAiReqId,
+      model_id: spec.id,
+      state: node.state.toBackend(),
+      num_sims: spec.sims,
+      temperature: 0.0,
+      score_utility_weight: 0.15,
+      seed: 42 + node.moveNumber * 17,
+    });
+  }
+
+  // ==================== UI Rendering ====================
+  function renderStatus() {
+    const node = studio.currentNode;
+    if (!node) return;
+    const st = node.state;
+    const turnTxt = st.done
+      ? (st.winner === BLACK ? "终局 · 黑方获胜！" : st.winner === WHITE ? "终局 · 白方获胜！" : "终局 · 和局")
+      : (st.to_play === BLACK ? "黑方行棋" : "白方行棋");
+    const bonusTxt = st.is_bonus_move ? ` · 奖励再落子 (连击×${st.chain_length})` : "";
+    $("turn-banner").textContent = `${turnTxt}${bonusTxt}`;
+    $("black-res").textContent = st.reserve_black;
+    $("black-on").textContent = st.on_board_black;
+    $("white-res").textContent = st.reserve_white;
+    $("white-on").textContent = st.on_board_white;
+    $("black-role-tag").textContent = modelShortName($("black-select").value);
+    $("white-role-tag").textContent = modelShortName($("white-select").value);
+
+    const phaseName = st.phase === PHASE_PLACE ? "落子阶段 (PHASE_PLACE)" :
+      st.phase === PHASE_CHOOSE_LINE ? "选择成五连线 (PHASE_CHOOSE_LINE)" :
+      "移除敌方一子 (PHASE_REMOVE)";
+    $("phase-hint").textContent = phaseName;
+    $("board-pos-tag").textContent = `${st.n}×${st.n} · ${st.init_rb}v${st.init_rw} · 第 ${node.moveNumber} 手`;
+    $("eval-engine-tag").textContent = modelShortName($("engine-select").value);
+  }
+
+  function modelShortName(id) {
+    if (id === "human") return "人类";
+    if (id === "heuristic") return "启发式";
+    const m = studio.modelById[id];
+    return m ? m.short_name : id;
+  }
+
+  function lizzieColor(winrateLoss, isBest) {
+    if (isBest) return { fill: "rgba(14,165,233,0.92)", stroke: "#fde047", text: "#ffffff" };
+    if (winrateLoss < 0.015) return { fill: "rgba(16,185,129,0.88)", stroke: "#a7f3d0", text: "#ffffff" };
+    if (winrateLoss < 0.05) return { fill: "rgba(132,204,22,0.88)", stroke: "#d9f99d", text: "#0f172a" };
+    if (winrateLoss < 0.12) return { fill: "rgba(245,158,11,0.90)", stroke: "#fde68a", text: "#0f172a" };
+    return { fill: "rgba(239,68,68,0.88)", stroke: "#fecaca", text: "#ffffff" };
+  }
+
+  function formatVisits(v) {
+    if (v >= 1000) return `${(v / 1000).toFixed(1)}k`;
+    return String(v);
+  }
+
+  function renderAnalysisPanel(snap) {
+    const node = studio.currentNode;
+    const st = node ? node.state : null;
+    if (!st) return;
+
+    if (!snap || !snap.model_id) {
+      const est = 0.5;
+      $("eval-black-pct").textContent = "50.0%";
+      $("eval-white-pct").textContent = "50.0%";
+      $("winrate-bar-black").style.width = "50%";
+      $("eval-mcts-wr").textContent = "--";
+      $("eval-diff").textContent = "--";
+      $("eval-visits").textContent = "0";
+      $("eval-main-pv").textContent = "主变化: --";
+      $("cand-tbody").innerHTML = `<tr><td colspan="7" style="color:#8fa3bf;text-align:center;padding:10px;">等待分析...</td></tr>`;
+      return;
+    }
+
+    if (st.done) {
+      const wb = st.winner === BLACK ? 1.0 : (st.winner === WHITE ? 0.0 : 0.5);
+      $("eval-black-pct").textContent = `${(wb * 100).toFixed(1)}%`;
+      $("eval-white-pct").textContent = `${((1 - wb) * 100).toFixed(1)}%`;
+      $("winrate-bar-black").style.width = `${wb * 100}%`;
+      $("eval-mcts-wr").textContent = `${(wb * 100).toFixed(1)}%`;
+      $("eval-diff").textContent = `${(st.reserve_black - st.reserve_white >= 0 ? "+" : "")}${st.reserve_black - st.reserve_white}`;
+      $("eval-visits").textContent = "终局";
+      $("eval-main-pv").textContent = st.winner === BLACK ? "黑方获胜" : st.winner === WHITE ? "白方获胜" : "和局";
+      $("cand-tbody").innerHTML = `<tr><td colspan="7" style="color:#8fa3bf;text-align:center;padding:10px;">对局已结束</td></tr>`;
+      return;
+    }
+
+    const wr = snap.mcts_win_black ?? snap.raw_win_black ?? 0.5;
+    const rawWr = snap.raw_win_black ?? wr;
+    const visits = snap.visits || 0;
+    const isRawOnly = visits <= 1;
+    $("eval-black-pct").textContent = `${(wr * 100).toFixed(1)}%`;
+    $("eval-white-pct").textContent = `${((1 - wr) * 100).toFixed(1)}%`;
+    $("winrate-bar-black").style.width = `${Math.max(2, Math.min(98, wr * 100))}%`;
+    $("eval-mcts-wr").textContent = isRawOnly ? `${(rawWr * 100).toFixed(1)}% (裸网)` : `${(wr * 100).toFixed(1)}%`;
+    const diff = snap.pred_diff_black ?? 0;
+    $("eval-diff").textContent = `${diff >= 0 ? "+" : ""}${diff.toFixed(2)}`;
+    $("eval-visits").textContent = visits.toLocaleString();
+    $("eval-meta").textContent = `${modelShortName(snap.model_id)} · ${visits.toLocaleString()} 模拟`;
+    $("eval-main-pv").textContent = `主变化: ${(snap.main_pv_labels || []).join(" → ") || "--"}`;
+    if (snap.evals_per_sec) {
+      $("eval-speed-pill").textContent = `${snap.evals_per_sec} evals/s`;
+    }
+
+    // Candidate table
+    const tbody = $("cand-tbody");
+    const cands = snap.candidates || [];
+    if (!cands.length) {
+      tbody.innerHTML = `<tr><td colspan="7" style="color:#8fa3bf;text-align:center;padding:8px;">思考中...</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = "";
+    cands.slice(0, 12).forEach((c, i) => {
+      const isBest = i === 0;
+      const col = lizzieColor(c.winrate_loss, isBest);
+      const tr = document.createElement("tr");
+      tr.className = "cand-row" + (isBest ? " best-row" : "");
+      const lossPct = (c.winrate_loss * 100);
+      const wrPct = (c.winrate_black * 100).toFixed(1);
+      const diffStr = `${c.score_diff_black >= 0 ? "+" : ""}${c.score_diff_black.toFixed(1)}`;
+      tr.innerHTML = `
+        <td>${i + 1}</td>
+        <td><span class="cand-badge" style="background:${col.fill};color:${col.text}">${c.label}</span></td>
+        <td><b>${wrPct}%</b></td>
+        <td style="color:${lossPct > 5 ? "#f87171" : lossPct > 1.5 ? "#fbbf24" : "#34d399"}">${lossPct < 0.05 ? "0.0" : "-" + lossPct.toFixed(1)}%</td>
+        <td>${c.visits}</td>
+        <td>${(c.prior * 100).toFixed(1)}%</td>
+        <td>${diffStr}</td>
+      `;
+      tr.addEventListener("mouseenter", () => {
+        studio.hoverCandidate = c;
+        $("pv-hover-tag").textContent = `预览 ${c.label}: ${c.pv_labels.join(" → ")}`;
+        drawBoard();
+      });
+      tr.addEventListener("mouseleave", () => {
+        studio.hoverCandidate = null;
+        $("pv-hover-tag").textContent = "";
+        drawBoard();
+      });
+      tr.addEventListener("click", () => {
+        playMoveOnTree(c.action, { fromUser: true, triggerAi: true });
+      });
+      tbody.appendChild(tr);
+    });
+  }
+
+  // ==================== Board Geometry & Rendering ====================
+  function computeGeometry(n) {
+    const size = canvas.width;
+    const pad = Math.max(28, Math.round(size * 0.058));
+    const inner = size - pad * 2;
+    const cell = inner / (n - 1);
+    studio.pad = pad;
+    studio.cell = cell;
+    return { size, pad, inner, cell };
+  }
+
+  function boardToPixel(r, c, n) {
+    const { pad, cell } = studio;
+    return [pad + c * cell, pad + r * cell];
+  }
+
+  function pixelToCell(x, y, n) {
+    const { pad, cell } = studio;
+    const c = Math.round((x - pad) / cell);
+    const r = Math.round((y - pad) / cell);
+    if (r < 0 || r >= n || c < 0 || c >= n) return -1;
+    const [px, py] = boardToPixel(r, c, n);
+    const dist = Math.hypot(x - px, y - py);
+    return dist <= cell * 0.55 ? r * n + c : -1;
+  }
+
+  function drawStone(x, y, rad, color, alpha = 1.0, label = "", highlightColor = null) {
+    ctx.save();
+    ctx.globalAlpha = alpha;
+    if (highlightColor) {
+      ctx.beginPath();
+      ctx.arc(x, y, rad * 1.12, 0, Math.PI * 2);
+      ctx.strokeStyle = highlightColor;
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+    }
+    const grad = ctx.createRadialGradient(x - rad * 0.32, y - rad * 0.32, rad * 0.12, x, y, rad);
+    if (color === BLACK) {
+      grad.addColorStop(0, "#6b7280");
+      grad.addColorStop(0.45, "#1f2937");
+      grad.addColorStop(1, "#030712");
+    } else {
+      grad.addColorStop(0, "#ffffff");
+      grad.addColorStop(0.65, "#e5e7eb");
+      grad.addColorStop(1, "#94a3b8");
+    }
+    ctx.beginPath();
+    ctx.arc(x, y, rad, 0, Math.PI * 2);
+    ctx.fillStyle = grad;
+    ctx.fill();
+    ctx.strokeStyle = color === BLACK ? "#000000" : "#64748b";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    if (label) {
+      ctx.fillStyle = color === BLACK ? "#f8fafc" : "#0f172a";
+      ctx.font = `bold ${Math.max(9, Math.round(rad * 0.86))}px Segoe UI, sans-serif`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(label, x, y + 0.5);
+    }
+    ctx.restore();
+  }
+
+  function drawBoard() {
+    const node = studio.currentNode;
+    if (!node) return;
+    const st = node.state;
+    const n = st.n;
+    const { size, pad, cell } = computeGeometry(n);
+    const stoneR = cell * 0.44;
+
+    // Background
+    if (studio.darkBoard) {
+      const g = ctx.createLinearGradient(0, 0, size, size);
+      g.addColorStop(0, "#1e293b");
+      g.addColorStop(1, "#0f172a");
+      ctx.fillStyle = g;
+    } else {
+      const g = ctx.createLinearGradient(0, 0, size, size);
+      g.addColorStop(0, "#e1bd80");
+      g.addColorStop(0.5, "#d4a762");
+      g.addColorStop(1, "#c28e47");
+      ctx.fillStyle = g;
+    }
+    ctx.fillRect(0, 0, size, size);
+
+    // Grid lines
+    ctx.strokeStyle = studio.darkBoard ? "#475569" : "#4a3319";
+    ctx.lineWidth = 1.1;
+    for (let i = 0; i < n; i++) {
+      const [x0, y0] = boardToPixel(0, i, n);
+      const [x1, y1] = boardToPixel(n - 1, i, n);
+      ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y0); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(y0, x0); ctx.lineTo(y0, y1); ctx.stroke();
+    }
+    ctx.lineWidth = 2.2;
+    ctx.strokeRect(pad, pad, (n - 1) * cell, (n - 1) * cell);
+
+    // Star points
+    const starPts = n === 15 ? [[3, 3], [3, 11], [7, 7], [11, 3], [11, 11]] :
+      n === 13 ? [[3, 3], [3, 9], [6, 6], [9, 3], [9, 9]] :
+      n === 11 ? [[2, 2], [2, 8], [5, 5], [8, 2], [8, 8]] :
+      n === 9 ? [[2, 2], [2, 6], [4, 4], [6, 2], [6, 6]] :
+      n === 7 ? [[3, 3]] : [];
+    ctx.fillStyle = studio.darkBoard ? "#64748b" : "#3d2a13";
+    for (const [sr, sc] of starPts) {
+      const [sx, sy] = boardToPixel(sr, sc, n);
+      ctx.beginPath(); ctx.arc(sx, sy, 3.2, 0, Math.PI * 2); ctx.fill();
+    }
+
+    // Coordinates
+    if (studio.showCoords) {
+      ctx.fillStyle = studio.darkBoard ? "#94a3b8" : "#4a3319";
+      ctx.font = "bold 12px Segoe UI, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      for (let i = 0; i < n; i++) {
+        const [x, y] = boardToPixel(0, i, n);
+        ctx.fillText(COLS[i], x, 16);
+        ctx.fillText(COLS[i], x, size - 14);
+        ctx.fillText(String(i + 1), 14, y);
+        ctx.fillText(String(i + 1), size - 14, y);
+      }
+    }
+
+    // Ownership heatmap
+    const snap = node.analysis;
+    if (studio.showOwnership && snap && snap.ownership) {
+      const own = snap.ownership;
+      for (let r = 0; r < n; r++) {
+        for (let c = 0; c < n; c++) {
+          const v = own[r][c];
+          const mag = Math.abs(v);
+          if (mag < 0.06) continue;
+          const [x, y] = boardToPixel(r, c, n);
+          const sq = cell * 0.72 * mag;
+          ctx.fillStyle = v > 0 ? `rgba(15, 23, 42, ${0.18 + 0.55 * mag})` : `rgba(248, 250, 252, ${0.22 + 0.65 * mag})`;
+          ctx.fillRect(x - sq / 2, y - sq / 2, sq, sq);
+        }
+      }
+    }
+
+    // Raw policy heatmap
+    if (studio.showRawPolicy && snap && snap.raw_policy) {
+      const rp = snap.raw_policy;
+      let mx = 0;
+      for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) mx = Math.max(mx, rp[r][c]);
+      if (mx > 0) {
+        for (let r = 0; r < n; r++) {
+          for (let c = 0; c < n; c++) {
+            const p = rp[r][c] / mx;
+            if (p < 0.08) continue;
+            const [x, y] = boardToPixel(r, c, n);
+            const sq = cell * 0.65 * Math.sqrt(p);
+            ctx.fillStyle = `rgba(56, 189, 248, ${0.15 + 0.55 * p})`;
+            ctx.fillRect(x - sq / 2, y - sq / 2, sq, sq);
+          }
+        }
+      }
+    }
+
+    // Opponent reply prediction heatmap
+    if (studio.showOppPolicy && snap && snap.opp_policy) {
+      const op = snap.opp_policy;
+      let mx = 0;
+      for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) mx = Math.max(mx, op[r][c]);
+      if (mx > 0) {
+        for (let r = 0; r < n; r++) {
+          for (let c = 0; c < n; c++) {
+            const p = op[r][c] / mx;
+            if (p < 0.08) continue;
+            const [x, y] = boardToPixel(r, c, n);
+            const sq = cell * 0.65 * Math.sqrt(p);
+            ctx.fillStyle = `rgba(244, 114, 182, ${0.15 + 0.58 * p})`;
+            ctx.fillRect(x - sq / 2, y - sq / 2, sq, sq);
+          }
+        }
+      }
+    }
+
+    // Stones
+    const path = getCurrentPath();
+    const pathByCell = new Map();
+    for (let i = 0; i < path.length; i++) {
+      const nd = path[i];
+      if (nd.parent && nd.action >= 0 && nd.action < n * n) {
+        // Only record moves that placed stones (in current path, check prior board)
+        const prevB = nd.parent.state.board[nd.action];
+        const curB = nd.state.board[nd.action];
+        if (prevB === EMPTY && curB !== EMPTY) {
+          pathByCell.set(nd.action, { moveNum: nd.moveNumber, color: curB });
+        }
+      }
+    }
+    const totalMoves = node.moveNumber;
+    for (let idx = 0; idx < n * n; idx++) {
+      const v = st.board[idx];
+      if (v === EMPTY) continue;
+      const r = Math.floor(idx / n), c = idx % n;
+      const [x, y] = boardToPixel(r, c, n);
+      const info = pathByCell.get(idx);
+      let label = "";
+      if (info) {
+        if (studio.moveNumMode === "all" || (studio.moveNumMode === "last5" && totalMoves - info.moveNum < 5) || (studio.moveNumMode === "last1" && info.moveNum === totalMoves)) {
+          label = String(info.moveNum);
+        }
+      }
+      drawStone(x, y, stoneR, v, 1.0, label);
+    }
+
+    // Last move marker
+    if (studio.showLastMove && st.last_place_idx >= 0 && st.last_place_idx < n * n) {
+      const lr = Math.floor(st.last_place_idx / n), lc = st.last_place_idx % n;
+      const [lx, ly] = boardToPixel(lr, lc, n);
+      ctx.beginPath();
+      ctx.arc(lx, ly, stoneR * 0.42, 0, Math.PI * 2);
+      ctx.strokeStyle = "#ef4444";
+      ctx.lineWidth = 2.6;
+      ctx.stroke();
+    }
+
+    // Removable stone pulse rings (PHASE_REMOVE)
+    if (!st.done && st.phase === PHASE_REMOVE && !studio.setupMode) {
+      const opp = -st.to_play;
+      ctx.strokeStyle = "#f97316";
+      ctx.lineWidth = 2.2;
+      for (let idx = 0; idx < n * n; idx++) {
+        if (st.board[idx] === opp) {
+          const [x, y] = boardToPixel(Math.floor(idx / n), idx % n, n);
+          ctx.beginPath();
+          ctx.arc(x, y, stoneR * 1.05, 0, Math.PI * 2);
+          ctx.setLineDash([4, 3]);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
+    }
+
+    // Candidate choose-line overlays
+    if (!st.done && st.phase === PHASE_CHOOSE_LINE && snap && snap.candidates && !studio.setupMode) {
+      const lineCands = snap.candidates.filter(c => c.line_coords);
+      lineCands.forEach((c, i) => {
+        const coords = c.line_coords;
+        const [x0, y0] = boardToPixel(coords[0][0], coords[0][1], n);
+        const [x1, y1] = boardToPixel(coords[4][0], coords[4][1], n);
+        ctx.save();
+        ctx.strokeStyle = ["#38bdf8", "#fbbf24", "#f472b6", "#34d399"][i % 4];
+        ctx.lineWidth = 6;
+        ctx.lineCap = "round";
+        ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+        const mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
+        ctx.fillStyle = "#0f172a";
+        ctx.beginPath(); ctx.arc(mx, my, 13, 0, Math.PI * 2); ctx.fill();
+        ctx.fillStyle = "#fff";
+        ctx.font = "bold 11px Segoe UI";
+        ctx.textAlign = "center"; ctx.textBaseline = "middle";
+        ctx.fillText(`${(c.winrate_black * 100).toFixed(0)}%`, mx, my);
+        ctx.restore();
+      });
+    }
+
+    // Hover PV preview
+    if (studio.showPvPreview && studio.hoverCandidate && studio.hoverCandidate.pv && studio.hoverCandidate.pv.length > 0 && !studio.setupMode) {
+      const pv = studio.hoverCandidate.pv;
+      const sim = st.clone();
+      const pvStones = [];
+      for (let step = 0; step < pv.length; step++) {
+        const act = pv[step];
+        if (sim.done) break;
+        const legal = sim.legalActions();
+        if (!legal.includes(act)) break;
+        const mover = sim.to_play;
+        const phaseBefore = sim.phase;
+        sim.step(act);
+        if (phaseBefore === PHASE_PLACE && act < n * n) {
+          pvStones.push({ idx: act, color: mover, num: step + 1 });
+        } else if (phaseBefore === PHASE_REMOVE && act < n * n) {
+          pvStones.push({ idx: act, color: -mover, num: step + 1, remove: true });
+        } else if (phaseBefore === PHASE_CHOOSE_LINE) {
+          const lc = lineCoordsFor(act, n, phaseBefore, sim.last_place_idx);
+          // Note: last_place_idx unchanged in resolve_line; handle using pre-step lastPlace
+        }
+      }
+      for (const ps of pvStones) {
+        const [x, y] = boardToPixel(Math.floor(ps.idx / n), ps.idx % n, n);
+        if (ps.remove) {
+          ctx.strokeStyle = "#f87171"; ctx.lineWidth = 3;
+          ctx.beginPath();
+          ctx.moveTo(x - stoneR * 0.5, y - stoneR * 0.5); ctx.lineTo(x + stoneR * 0.5, y + stoneR * 0.5);
+          ctx.moveTo(x + stoneR * 0.5, y - stoneR * 0.5); ctx.lineTo(x - stoneR * 0.5, y + stoneR * 0.5);
+          ctx.stroke();
+        } else {
+          drawStone(x, y, stoneR, ps.color, 0.58, String(ps.num), ps.num === 1 ? "#fde047" : null);
+        }
+      }
+    }
+
+    // Candidate Bubbles (LizzieYzy style)
+    studio.bubbleHit = [];
+    if (studio.showCandidates && snap && snap.candidates && !st.done && !studio.setupMode && st.phase !== PHASE_CHOOSE_LINE) {
+      const shown = snap.candidates.slice(0, 10);
+      shown.forEach((c, i) => {
+        if (c.action < 0 || c.action >= n * n) return;
+        if (st.phase === PHASE_REMOVE && st.board[c.action] !== -st.to_play) return;
+        if (st.phase === PHASE_PLACE && st.board[c.action] !== EMPTY) return;
+        const r = Math.floor(c.action / n), col = c.action % n;
+        const [x, y] = boardToPixel(r, col, n);
+        const isBest = i === 0;
+        const colorSet = lizzieColor(c.winrate_loss, isBest);
+        const wrPct = (c.winrate_black * 100).toFixed(1);
+        const visTxt = formatVisits(c.visits);
+        const rad = isBest ? stoneR * 0.98 : stoneR * 0.82;
+
+        ctx.save();
+        ctx.beginPath();
+        ctx.arc(x, y, rad, 0, Math.PI * 2);
+        ctx.fillStyle = colorSet.fill;
+        ctx.fill();
+        ctx.lineWidth = isBest ? 2.4 : 1.4;
+        ctx.strokeStyle = colorSet.stroke;
+        ctx.stroke();
+        ctx.fillStyle = colorSet.text;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.font = `bold ${isBest ? 11 : 10}px Segoe UI, sans-serif`;
+        ctx.fillText(wrPct, x, y - rad * 0.22);
+        ctx.font = `${isBest ? 9.5 : 8.5}px Segoe UI, sans-serif`;
+        ctx.fillText(visTxt, x, y + rad * 0.34);
+        ctx.restore();
+
+        studio.bubbleHit.push({ idx: c.action, x, y, rad, candidate: c });
+      });
+    }
+  }
+
+  // ==================== Winrate / Diff Chart ====================
+  function drawChart() {
+    const W = chartCanvas.width, H = chartCanvas.height;
+    cctx.clearRect(0, 0, W, H);
+    cctx.fillStyle = "#101725";
+    cctx.fillRect(0, 0, W, H);
+
+    const mainLine = getMainLineNodes();
+    if (mainLine.length < 1) return;
+    const padL = 34, padR = 34, padT = 12, padB = 20;
+    const plotW = W - padL - padR, plotH = H - padT - padB;
+    const maxPly = Math.max(1, mainLine.length - 1);
+    const xOf = p => padL + (p / maxPly) * plotW;
+    const yWr = v => padT + (1 - v) * plotH;
+    const maxDiff = Math.max(10, ...mainLine.map(nd => Math.abs((nd.state.reserve_black + nd.state.on_board_black) - (nd.state.reserve_white + nd.state.on_board_white))));
+    const yDiff = v => padT + (0.5 - (v / (maxDiff * 2.2))) * plotH;
+
+    // Grid
+    cctx.strokeStyle = "rgba(148,163,184,0.18)";
+    cctx.lineWidth = 1;
+    for (const frac of [0, 0.5, 1]) {
+      const y = padT + frac * plotH;
+      cctx.beginPath(); cctx.moveTo(padL, y); cctx.lineTo(W - padR, y); cctx.stroke();
+    }
+    cctx.fillStyle = "#8fa3bf";
+    cctx.font = "10px Segoe UI";
+    cctx.textAlign = "left";
+    cctx.fillText("100%", 4, padT + 9);
+    cctx.fillText("50%", 8, padT + plotH / 2 + 3);
+    cctx.fillText("0%", 12, padT + plotH);
+
+    // Winrate line
+    const wrPts = [];
+    const diffPts = [];
+    mainLine.forEach((nd, ply) => {
+      const an = nd.analysis;
+      if (an && Number.isFinite(an.mcts_win_black)) {
+        wrPts.push([xOf(ply), yWr(an.mcts_win_black)]);
+      } else if (an && Number.isFinite(an.raw_win_black)) {
+        wrPts.push([xOf(ply), yWr(an.raw_win_black)]);
+      }
+      const d = (nd.state.reserve_black + nd.state.on_board_black) - (nd.state.reserve_white + nd.state.on_board_white);
+      diffPts.push([xOf(ply), yDiff(d), d]);
+    });
+
+    if (studio.showChartDiff && diffPts.length > 1) {
+      cctx.beginPath();
+      diffPts.forEach(([x, y], i) => i === 0 ? cctx.moveTo(x, y) : cctx.lineTo(x, y));
+      cctx.strokeStyle = "#fbbf24";
+      cctx.lineWidth = 1.5;
+      cctx.stroke();
+    }
+    if (studio.showChartWr && wrPts.length > 0) {
+      cctx.beginPath();
+      wrPts.forEach(([x, y], i) => i === 0 ? cctx.moveTo(x, y) : cctx.lineTo(x, y));
+      cctx.strokeStyle = "#38bdf8";
+      cctx.lineWidth = 2.2;
+      cctx.stroke();
+      cctx.fillStyle = "#38bdf8";
+      for (const [x, y] of wrPts) {
+        cctx.beginPath(); cctx.arc(x, y, 2.3, 0, Math.PI * 2); cctx.fill();
+      }
+    }
+
+    // Blunder markers from review
+    for (let ply = 0; ply < studio.reviewPlies.length && ply < mainLine.length; ply++) {
+      const rp = studio.reviewPlies[ply];
+      if (rp && rp.blunder_level && rp.blunder_level !== "none") {
+        const x = xOf(ply);
+        cctx.fillStyle = rp.blunder_level === "blunder" ? "#ef4444" : rp.blunder_level === "mistake" ? "#f97316" : "#fbbf24";
+        cctx.beginPath(); cctx.arc(x, padT + plotH - 4, 3.5, 0, Math.PI * 2); cctx.fill();
+      }
+    }
+
+    // Current ply line
+    const curNode = studio.currentNode;
+    if (curNode) {
+      const curPly = curNode.moveNumber;
+      const cx = xOf(Math.min(maxPly, curPly));
+      cctx.strokeStyle = "#f472b6";
+      cctx.lineWidth = 1.6;
+      cctx.beginPath(); cctx.moveTo(cx, padT); cctx.lineTo(cx, padT + plotH); cctx.stroke();
+    }
+  }
+
+  // ==================== Variation Tree Renderer ====================
+  function computeTreeLayout() {
+    const pos = new Map();
+    let curRow = 0;
+    function walk(node, depth) {
+      pos.set(node.id, { depth, row: curRow });
+      curRow++;
+      for (const ch of node.children) walk(ch, depth + 1);
+    }
+    if (studio.nodes.length > 0) walk(studio.nodes[0], 0);
+    return pos;
+  }
+
+  function drawTree() {
+    const pos = computeTreeLayout();
+    const maxDepth = Math.max(1, ...[...pos.values()].map(p => p.depth));
+    const stepX = 24, stepY = 22;
+    const W = Math.max(390, 36 + (maxDepth + 1) * stepX);
+    const H = Math.max(130, 24 + studio.nodes.length * stepY);
+    treeCanvas.width = W;
+    treeCanvas.height = H;
+    tctx.clearRect(0, 0, W, H);
+    tctx.fillStyle = "#101725";
+    tctx.fillRect(0, 0, W, H);
+
+    $("tree-count-tag").textContent = `${studio.nodes.length} 节点`;
+
+    // Edges
+    tctx.strokeStyle = "#475569";
+    tctx.lineWidth = 1.2;
+    for (const nd of studio.nodes) {
+      const p = pos.get(nd.id);
+      const x = 20 + p.depth * stepX, y = 16 + p.row * stepY;
+      for (const ch of nd.children) {
+        const cp = pos.get(ch.id);
+        const cx = 20 + cp.depth * stepX, cy = 16 + cp.row * stepY;
+        tctx.beginPath();
+        tctx.moveTo(x, y);
+        tctx.lineTo(cx, cy);
+        tctx.stroke();
+      }
+    }
+
+    // Nodes
+    for (const nd of studio.nodes) {
+      const p = pos.get(nd.id);
+      const x = 20 + p.depth * stepX, y = 16 + p.row * stepY;
+      const isCur = nd === studio.currentNode;
+      const isRoot = nd.id === 0;
+      const mover = nd.parent ? nd.parent.state.to_play : BLACK;
+      const rp = nd.id > 0 && studio.reviewPlies[nd.moveNumber - 1];
+      tctx.beginPath();
+      tctx.arc(x, y, isCur ? 7.5 : 5.5, 0, Math.PI * 2);
+      if (isRoot) tctx.fillStyle = "#64748b";
+      else tctx.fillStyle = mover === BLACK ? "#1e293b" : "#f8fafc";
+      tctx.fill();
+      tctx.lineWidth = isCur ? 2.4 : 1;
+      tctx.strokeStyle = isCur ? "#38bdf8" : (mover === BLACK ? "#94a3b8" : "#475569");
+      tctx.stroke();
+
+      if (rp && rp.blunder_level && rp.blunder_level !== "none") {
+        tctx.beginPath();
+        tctx.arc(x, y, 9.5, 0, Math.PI * 2);
+        tctx.strokeStyle = rp.blunder_level === "blunder" ? "#ef4444" : rp.blunder_level === "mistake" ? "#f97316" : "#fbbf24";
+        tctx.lineWidth = 2;
+        tctx.stroke();
+      }
+    }
+  }
+
+  // ==================== 10-Model Comparison Modal ====================
+  function renderCompareTableAndChart() {
+    const tbody = $("compare-tbody");
+    tbody.innerHTML = "";
+    for (const r of studio.compareRows) {
+      const tr = document.createElement("tr");
+      const wr = (r.mcts_win_black * 100).toFixed(1);
+      const raw = (r.raw_win_black * 100).toFixed(1);
+      const d = `${r.pred_diff_black >= 0 ? "+" : ""}${r.pred_diff_black.toFixed(2)}`;
+      tr.innerHTML = `
+        <td><b>${r.short_name}</b> <span style="color:#8fa3bf">${r.name.split(" ")[1] || ""}</span></td>
+        <td>${r.elo}</td>
+        <td><b style="color:#38bdf8">${wr}%</b></td>
+        <td>${raw}%</td>
+        <td>${d}</td>
+        <td><span class="cand-badge" style="background:#0ea5e9;color:#fff">${r.top_move}</span></td>
+      `;
+      tbody.appendChild(tr);
+    }
+    const cc = $("compare-chart");
+    const g = cc.getContext("2d");
+    const W = cc.width, H = cc.height;
+    g.clearRect(0, 0, W, H);
+    g.fillStyle = "#101725";
+    g.fillRect(0, 0, W, H);
+    const rows = studio.compareRows;
+    if (!rows.length) return;
+    const padL = 42, padR = 16, padT = 22, padB = 34;
+    const plotW = W - padL - padR, plotH = H - padT - padB;
+    // Grid
+    g.strokeStyle = "rgba(148,163,184,0.2)";
+    for (const v of [0, 0.25, 0.5, 0.75, 1.0]) {
+      const y = padT + (1 - v) * plotH;
+      g.beginPath(); g.moveTo(padL, y); g.lineTo(W - padR, y); g.stroke();
+      g.fillStyle = "#8fa3bf";
+      g.font = "10px Segoe UI";
+      g.textAlign = "right";
+      g.fillText(`${Math.round(v * 100)}%`, padL - 4, y + 3);
+    }
+    const barW = plotW / Math.max(1, rows.length);
+    rows.forEach((r, i) => {
+      const cx = padL + (i + 0.5) * barW;
+      const bw = Math.max(10, barW * 0.56);
+      const h = r.mcts_win_black * plotH;
+      const grad = g.createLinearGradient(0, padT + plotH - h, 0, padT + plotH);
+      grad.addColorStop(0, "#38bdf8");
+      grad.addColorStop(1, "#1d4ed8");
+      g.fillStyle = grad;
+      g.fillRect(cx - bw / 2, padT + plotH - h, bw, h);
+      g.fillStyle = "#e6edf7";
+      g.font = "bold 10px Segoe UI";
+      g.textAlign = "center";
+      g.fillText(`${(r.mcts_win_black * 100).toFixed(1)}`, cx, padT + plotH - h - 4);
+      g.fillStyle = "#93c5fd";
+      g.fillText(r.short_name, cx, H - 12);
+    });
+  }
+
+  function startCompare() {
+    if (!studio.wsConnected || studio.batchBusy) return;
+    studio.batchBusy = true;
+    studio.compareRows = [];
+    studio.compareReqId = studio.reqSeq++;
+    $("compare-tbody").innerHTML = "";
+    $("compare-status").textContent = "正在依次评估 10 个模型...";
+    $("compare-progress-bar").style.width = "0%";
+    stopPondering();
+    wsSend({
+      type: "compare_models",
+      req_id: studio.compareReqId,
+      state: studio.currentNode.state.toBackend(),
+      sims_per_model: Number($("compare-sims").value || 24),
+    });
+  }
+
+  // ==================== Full Game Review Modal ====================
+  function renderReviewRow(entry, idx) {
+    const tbody = $("review-tbody");
+    const tr = document.createElement("tr");
+    tr.className = "cand-row";
+    const lvl = entry.blunder_level || "none";
+    const lvlTxt = lvl === "blunder" ? '<span style="color:#ef4444;font-weight:700">严重恶手</span>' :
+      lvl === "mistake" ? '<span style="color:#f97316;font-weight:700">失误</span>' :
+      lvl === "inaccuracy" ? '<span style="color:#fbbf24">小损</span>' : '<span style="color:#34d399">正常</span>';
+    tr.innerHTML = `
+      <td>${entry.ply}</td>
+      <td>${entry.to_play === BLACK ? "黑" : "白"}</td>
+      <td><b>${entry.played_label || "-"}</b></td>
+      <td>${entry.best_label || "-"}</td>
+      <td>${(entry.win_black * 100).toFixed(1)}%</td>
+      <td style="color:${(entry.winrate_drop || 0) >= 0.05 ? "#f87171" : "#e6edf7"}">${((entry.winrate_drop || 0) * 100).toFixed(1)}%</td>
+      <td>${lvlTxt}</td>
+    `;
+    tr.addEventListener("click", () => {
+      if (idx < studio.reviewNodes.length) {
+        closeModals();
+        jumpToNode(studio.reviewNodes[idx]);
+      }
+    });
+    tbody.appendChild(tr);
+  }
+
+  function renderReviewTable() {
+    const tbody = $("review-tbody");
+    tbody.innerHTML = "";
+    studio.reviewPlies.forEach((entry, idx) => renderReviewRow(entry, idx));
+  }
+
+  function renderReviewSummary() {
+    let b = 0, m = 0, inc = 0;
+    for (const p of studio.reviewPlies) {
+      if (p.blunder_level === "blunder") b++;
+      else if (p.blunder_level === "mistake") m++;
+      else if (p.blunder_level === "inaccuracy") inc++;
+    }
+    $("review-summary").innerHTML = `
+      <span class="rev-pill">总手数: <b>${Math.max(0, studio.reviewPlies.length - 1)}</b></span>
+      <span class="rev-pill" style="border-color:#ef4444">严重恶手: <b style="color:#ef4444">${b}</b></span>
+      <span class="rev-pill" style="border-color:#f97316">失误: <b style="color:#f97316">${m}</b></span>
+      <span class="rev-pill" style="border-color:#fbbf24">小损: <b style="color:#fbbf24">${inc}</b></span>
+    `;
+  }
+
+  function startReview() {
+    if (!studio.wsConnected || studio.batchBusy) return;
+    const mainLine = getMainLineNodes();
+    studio.reviewNodes = mainLine;
+    studio.reviewPlies = [];
+    $("review-tbody").innerHTML = "";
+    $("review-summary").innerHTML = "";
+    $("review-progress-bar").style.width = "0%";
+    if (mainLine.length <= 1) {
+      $("review-status").textContent = "当前主分支没有可复盘的手数";
+      return;
+    }
+    studio.batchBusy = true;
+    studio.reviewReqId = studio.reqSeq++;
+    $("review-status").textContent = "开始整盘复盘...";
+    stopPondering();
+    const root = mainLine[0];
+    const moves = mainLine.slice(1).map(nd => nd.action);
+    wsSend({
+      type: "analyze_game",
+      req_id: studio.reviewReqId,
+      model_id: $("review-model").value || "lv10",
+      n: root.state.n,
+      rb: root.state.init_rb,
+      rw: root.state.init_rw,
+      moves,
+      sims_per_move: Number($("review-sims").value || 64),
+    });
+  }
+
+  // ==================== Board Setup Mode ====================
+  function enterSetupMode() {
+    studio.setupMode = true;
+    $("setup-bar").classList.remove("hidden");
+    const st = studio.currentNode.state;
+    $("setup-size").value = String(st.n);
+    $("setup-rb").value = String(st.init_rb);
+    $("setup-rw").value = String(st.init_rw);
+    $("setup-toplay").value = String(st.to_play);
+    stopPondering();
+    drawBoard();
+  }
+
+  function exitSetupMode() {
+    studio.setupMode = false;
+    $("setup-bar").classList.add("hidden");
+    drawBoard();
+    if (studio.ponderEnabled) startPondering();
+  }
+
+  function applySetupMode() {
+    const n = Number($("setup-size").value);
+    const rbInit = Math.max(1, Number($("setup-rb").value || 40));
+    const rwInit = Math.max(1, Number($("setup-rw").value || 40));
+    const toPlay = Number($("setup-toplay").value);
+    const oldSt = studio.currentNode.state;
+    let board = oldSt.board;
+    if (oldSt.n !== n) {
+      board = new Array(n * n).fill(EMPTY);
+    }
+    const ob = board.filter(v => v === BLACK).length;
+    const ow = board.filter(v => v === WHITE).length;
+    const ns = new GameState(n, rbInit, rwInit);
+    ns.board = board.slice();
+    ns.on_board_black = ob;
+    ns.on_board_white = ow;
+    ns.empty_count = n * n - ob - ow;
+    ns.reserve_black = Math.max(0, rbInit - ob);
+    ns.reserve_white = Math.max(0, rwInit - ow);
+    ns.to_play = toPlay;
+    ns.phase = PHASE_PLACE;
+    ns.last_place_idx = oldSt.n === n ? oldSt.last_place_idx : -1;
+    initTree(ns, "摆子局面");
+    studio.setupMode = false;
+    $("setup-bar").classList.add("hidden");
+    onPositionChanged({ triggerAi: false, fromUser: false });
+  }
+
+  // ==================== Loading Replays & Import/Export ====================
+  function loadReplayObject(g) {
+    const st = new GameState(Number(g.n || 15), Number(g.rb || 40), Number(g.rw || 40));
+    initTree(st, "载入棋谱");
+    const moves = Array.isArray(g.moves) ? g.moves : [];
+    const rawAnalysis = Array.isArray(g.analysis) ? g.analysis : [];
+    for (let i = 0; i < moves.length; i++) {
+      const cur = studio.currentNode;
+      if (cur.state.done) break;
+      try {
+        const act = Number(moves[i]);
+        const child = addNodeChild(cur, act);
+        if (i < rawAnalysis.length && Array.isArray(rawAnalysis[i]) && Number.isInteger(rawAnalysis[i][0])) {
+          const rate = rawAnalysis[i][0] / 1000;
+          child.analysis = {
+            model_id: "replay",
+            to_play: cur.state.to_play,
+            n: cur.state.n,
+            phase: cur.state.phase,
+            done: false,
+            visits: 1,
+            raw_win_black: rate,
+            mcts_win_black: rate,
+            pred_diff_black: 0,
+            pred_rem: 0,
+            evals_per_sec: 0,
+            candidates: [],
+            main_pv: [],
+            main_pv_labels: [],
+            raw_policy: null,
+            ownership: null,
+            opp_policy: null,
+            has_ownership: false,
+            has_opp_policy: false,
+          };
+        }
+        studio.currentNode = child;
+      } catch (e) {
+        break;
+      }
+    }
+    onPositionChanged({ triggerAi: false, fromUser: false });
+  }
+
+  function exportGame() {
+    const mainLine = getMainLineNodes();
+    const root = mainLine[0];
+    const payload = {
+      n: root.state.n,
+      rb: root.state.init_rb,
+      rw: root.state.init_rw,
+      moves: mainLine.slice(1).map(nd => nd.action),
+      winner: studio.currentNode.state.winner,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `capture_gomoku_game_${Date.now()}.json`;
+    a.click();
+  }
+
+  // ==================== Modals & Event Wiring ====================
+  function openModal(id) {
+    $("modal-backdrop").classList.remove("hidden");
+    document.querySelectorAll(".modal").forEach(m => m.classList.add("hidden"));
+    $(id).classList.remove("hidden");
+  }
+
+  function closeModals() {
+    $("modal-backdrop").classList.add("hidden");
+    document.querySelectorAll(".modal").forEach(m => m.classList.add("hidden"));
+  }
+
+  function populateSelectors() {
+    const bSel = $("black-select");
+    const wSel = $("white-select");
+    const eSel = $("engine-select");
+    const rSel = $("review-model");
+    const fill = (sel, defaultVal) => {
+      sel.innerHTML = "";
+      for (const p of studio.presets) {
+        const opt = document.createElement("option");
+        opt.value = p.id;
+        opt.textContent = p.elo !== undefined ? `${p.name} (Elo ${Math.round(p.elo)})` : p.name;
+        sel.appendChild(opt);
+      }
+      sel.value = defaultVal;
+    };
+    fill(bSel, "human");
+    fill(wSel, "lv10");
+    // Engine selector only neural models
+    eSel.innerHTML = "";
+    rSel.innerHTML = "";
+    for (const m of studio.models) {
+      const opt = document.createElement("option");
+      opt.value = m.id;
+      opt.textContent = `${m.name} · Elo ${Math.round(m.elo)}`;
+      eSel.appendChild(opt);
+      rSel.appendChild(opt.cloneNode(true));
+    }
+    eSel.value = "lv10";
+    rSel.value = "lv10";
+  }
+
+  function bindEvents() {
+    // Board mouse handling
+    canvas.addEventListener("mousemove", ev => {
+      const rect = canvas.getBoundingClientRect();
+      const scaleX = canvas.width / rect.width, scaleY = canvas.height / rect.height;
+      const x = (ev.clientX - rect.left) * scaleX;
+      const y = (ev.clientY - rect.top) * scaleY;
+      let found = null;
+      for (const b of studio.bubbleHit) {
+        if (Math.hypot(x - b.x, y - b.y) <= b.rad) { found = b; break; }
+      }
+      if (found) {
+        studio.hoverCandidate = found.candidate;
+        $("pv-hover-tag").textContent = `预览 ${found.candidate.label}: ${found.candidate.pv_labels.join(" → ")}`;
+        drawBoard();
+      } else if (studio.hoverCandidate) {
+        studio.hoverCandidate = null;
+        $("pv-hover-tag").textContent = "";
+        drawBoard();
+      }
+    });
+
+    canvas.addEventListener("mouseleave", () => {
+      if (studio.hoverCandidate) {
+        studio.hoverCandidate = null;
+        $("pv-hover-tag").textContent = "";
+        drawBoard();
+      }
+    });
+
+    canvas.addEventListener("click", ev => {
+      const rect = canvas.getBoundingClientRect();
+      const scaleX = canvas.width / rect.width, scaleY = canvas.height / rect.height;
+      const x = (ev.clientX - rect.left) * scaleX;
+      const y = (ev.clientY - rect.top) * scaleY;
+      const st = studio.currentNode.state;
+      const n = st.n;
+
+      if (studio.setupMode) {
+        const idx = pixelToCell(x, y, n);
+        if (idx < 0) return;
+        if (studio.setupTool === "black") st.board[idx] = BLACK;
+        else if (studio.setupTool === "white") st.board[idx] = WHITE;
+        else st.board[idx] = EMPTY;
+        drawBoard();
+        return;
+      }
+
+      // Check bubble click first
+      for (const b of studio.bubbleHit) {
+        if (Math.hypot(x - b.x, y - b.y) <= b.rad) {
+          playMoveOnTree(b.idx, { fromUser: true, triggerAi: true });
+          return;
+        }
+      }
+
+      // Choose-line click
+      if (!st.done && st.phase === PHASE_CHOOSE_LINE && st.last_place_idx >= 0) {
+        const nn = n * n;
+        for (let li = 0; li < NUM_LINE_ACTIONS; li++) {
+          if (!((st.candidate_lines_mask >> li) & 1)) continue;
+          const coords = lineCoordsFor(nn + li, n, PHASE_CHOOSE_LINE, st.last_place_idx);
+          if (!coords) continue;
+          for (const [rr, cc] of coords) {
+            const [px, py] = boardToPixel(rr, cc, n);
+            if (Math.hypot(x - px, y - py) <= studio.cell * 0.48) {
+              playMoveOnTree(nn + li, { fromUser: true, triggerAi: true });
+              return;
+            }
+          }
+        }
+        return;
+      }
+
+      // Normal cell click
+      const idx = pixelToCell(x, y, n);
+      if (idx >= 0) {
+        playMoveOnTree(idx, { fromUser: true, triggerAi: true });
+      }
+    });
+
+    // Chart click-to-jump
+    chartCanvas.addEventListener("click", ev => {
+      const rect = chartCanvas.getBoundingClientRect();
+      const x = (ev.clientX - rect.left) * (chartCanvas.width / rect.width);
+      const mainLine = getMainLineNodes();
+      if (mainLine.length <= 1) return;
+      const padL = 34, padR = 34;
+      const plotW = chartCanvas.width - padL - padR;
+      const frac = Math.max(0, Math.min(1, (x - padL) / plotW));
+      const ply = Math.round(frac * (mainLine.length - 1));
+      jumpToNode(mainLine[ply]);
+    });
+
+    // Tree click-to-jump
+    treeCanvas.addEventListener("click", ev => {
+      const rect = treeCanvas.getBoundingClientRect();
+      const x = (ev.clientX - rect.left) * (treeCanvas.width / rect.width);
+      const y = (ev.clientY - rect.top) * (treeCanvas.height / rect.height);
+      const pos = computeTreeLayout();
+      let best = null, bestD = 16;
+      for (const nd of studio.nodes) {
+        const p = pos.get(nd.id);
+        const nx = 20 + p.depth * 24, ny = 16 + p.row * 22;
+        const d = Math.hypot(x - nx, y - ny);
+        if (d < bestD) { bestD = d; best = nd; }
+      }
+      if (best) jumpToNode(best);
+    });
+
+    // Navigation buttons
+    $("nav-first").onclick = () => jumpToNode(studio.nodes[0]);
+    $("nav-prev").onclick = () => navigateStep(-1);
+    $("nav-next").onclick = () => navigateStep(1);
+    $("nav-last").onclick = () => {
+      let cur = studio.nodes[0];
+      while (cur.children.length > 0) cur = cur.children[0];
+      jumpToNode(cur);
+    };
+    $("btn-undo").onclick = undoMove;
+    $("btn-swap").onclick = () => {
+      const b = $("black-select").value, w = $("white-select").value;
+      $("black-select").value = w;
+      $("white-select").value = b;
+      const bs = $("black-sims").value, ws = $("white-sims").value;
+      $("black-sims").value = ws;
+      $("white-sims").value = bs;
+      renderStatus();
+    };
+
+    $("btn-auto-play").onclick = () => {
+      studio.autoPlay = !studio.autoPlay;
+      $("btn-auto-play").textContent = studio.autoPlay ? "暂停自动对弈" : "AI 自动对弈";
+      $("btn-auto-play").classList.toggle("active", studio.autoPlay);
+      if (studio.autoPlay) scheduleAiIfNeeded();
+      else clearTimeout(studio.aiTimer);
+    };
+
+    $("btn-ai-step").onclick = () => {
+      const node = studio.currentNode;
+      if (!node || node.state.done || studio.batchBusy) return;
+      const spec = getSideSpec(node.state.to_play);
+      if (spec.id === "human") {
+        spec.id = $("engine-select").value || "lv10";
+        spec.sims = 128;
+      }
+      requestAiMove(spec);
+    };
+
+    $("btn-ponder-toggle").onclick = () => {
+      studio.ponderEnabled = !studio.ponderEnabled;
+      $("btn-ponder-toggle").textContent = studio.ponderEnabled ? "思考中 (Space 暂停)" : "已暂停 (Space 继续)";
+      $("btn-ponder-toggle").classList.toggle("active", studio.ponderEnabled);
+      if (studio.ponderEnabled) startPondering();
+      else stopPondering();
+    };
+
+    $("engine-select").onchange = () => { renderStatus(); if (studio.ponderEnabled && !studio.autoPlay) startPondering(); };
+    $("engine-max-visits").onchange = () => { if (studio.ponderEnabled && !studio.autoPlay) startPondering(); };
+    $("black-select").onchange = renderStatus;
+    $("white-select").onchange = renderStatus;
+
+    // Overlay toggles
+    $("chk-candidates").onchange = e => { studio.showCandidates = e.target.checked; drawBoard(); };
+    $("chk-pv-preview").onchange = e => { studio.showPvPreview = e.target.checked; drawBoard(); };
+    $("chk-ownership").onchange = e => { studio.showOwnership = e.target.checked; drawBoard(); };
+    $("chk-raw-policy").onchange = e => { studio.showRawPolicy = e.target.checked; drawBoard(); };
+    $("chk-opp-policy").onchange = e => { studio.showOppPolicy = e.target.checked; drawBoard(); };
+    $("chk-coords").onchange = e => { studio.showCoords = e.target.checked; drawBoard(); };
+    $("chk-last-move").onchange = e => { studio.showLastMove = e.target.checked; drawBoard(); };
+    $("chk-dark-board").onchange = e => { studio.darkBoard = e.target.checked; drawBoard(); };
+    $("move-num-mode").onchange = e => { studio.moveNumMode = e.target.value; drawBoard(); };
+    $("chk-chart-wr").onchange = e => { studio.showChartWr = e.target.checked; drawChart(); };
+    $("chk-chart-diff").onchange = e => { studio.showChartDiff = e.target.checked; drawChart(); };
+
+    // Tree branch operations
+    $("btn-promote-main").onclick = () => {
+      const cur = studio.currentNode;
+      if (!cur || !cur.parent) return;
+      const sibs = cur.parent.children;
+      const idx = sibs.indexOf(cur);
+      if (idx > 0) {
+        sibs.splice(idx, 1);
+        sibs.unshift(cur);
+        drawTree();
+        drawChart();
+      }
+    };
+    $("btn-del-branch").onclick = () => {
+      const cur = studio.currentNode;
+      if (!cur || !cur.parent) return;
+      const p = cur.parent;
+      p.children = p.children.filter(ch => ch !== cur);
+      // prune subtree from studio.nodes
+      const toRemove = new Set();
+      const stack = [cur];
+      while (stack.length) {
+        const x = stack.pop();
+        toRemove.add(x.id);
+        for (const ch of x.children) stack.push(ch);
+      }
+      studio.nodes = studio.nodes.filter(nd => !toRemove.has(nd.id));
+      studio.nodeById = new Map(studio.nodes.map(nd => [nd.id, nd]));
+      jumpToNode(p);
+    };
+
+    // Setup mode
+    $("btn-setup-mode").onclick = enterSetupMode;
+    $("setup-tool-black").onclick = () => setSetupTool("black");
+    $("setup-tool-white").onclick = () => setSetupTool("white");
+    $("setup-tool-erase").onclick = () => setSetupTool("erase");
+    $("setup-apply").onclick = applySetupMode;
+    $("setup-cancel").onclick = exitSetupMode;
+
+    // Modals
+    $("btn-new-game").onclick = () => openModal("modal-new");
+    $("new-start-btn").onclick = () => {
+      const n = Number($("new-size").value || 15);
+      const rb = Number($("new-rb").value || 40);
+      const rw = Number($("new-rw").value || 40);
+      initTree(new GameState(n, rb, rw), "新对局");
+      closeModals();
+      onPositionChanged({ triggerAi: true, fromUser: true });
+    };
+
+    $("btn-compare").onclick = () => { openModal("modal-compare"); renderCompareTableAndChart(); };
+    $("compare-run-btn").onclick = startCompare;
+    $("compare-cancel-btn").onclick = () => {
+      if (studio.compareReqId) wsSend({ type: "cancel_job" });
+    };
+
+    $("btn-review").onclick = () => { openModal("modal-review"); };
+    $("review-run-btn").onclick = startReview;
+    $("review-cancel-btn").onclick = () => {
+      if (studio.reviewReqId) wsSend({ type: "cancel_job" });
+    };
+
+    $("btn-replays").onclick = async () => {
+      openModal("modal-replays");
+      const sel = $("replay-select");
+      sel.innerHTML = "";
+      try {
+        const resp = await fetch("/api/replays");
+        const data = await resp.json();
+        studio.replays = data.replays || [];
+        studio.replays.forEach((r, idx) => {
+          const opt = document.createElement("option");
+          opt.value = String(idx);
+          opt.textContent = r.label;
+          sel.appendChild(opt);
+        });
+      } catch (e) {
+        sel.innerHTML = `<option value="">无可用棋谱</option>`;
+      }
+    };
+    $("replay-load-btn").onclick = () => {
+      const idx = Number($("replay-select").value);
+      if (Number.isInteger(idx) && studio.replays[idx]) {
+        loadReplayObject(studio.replays[idx]);
+        closeModals();
+      }
+    };
+
+    $("btn-shortcuts").onclick = () => openModal("modal-shortcuts");
+    $("btn-export").onclick = exportGame;
+    $("btn-import").onclick = () => $("import-file").click();
+    $("import-file").onchange = ev => {
+      const f = ev.target.files[0];
+      if (!f) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const g = JSON.parse(String(reader.result));
+          if (g && g.moves) loadReplayObject(g);
+        } catch (err) { console.error(err); }
+      };
+      reader.readAsText(f);
+      ev.target.value = "";
+    };
+
+    document.querySelectorAll("[data-close]").forEach(btn => { btn.onclick = closeModals; });
+    $("modal-backdrop").onclick = ev => { if (ev.target === $("modal-backdrop")) closeModals(); };
+
+    // Keyboard shortcuts (LizzieYzy style)
+    window.addEventListener("keydown", ev => {
+      if (ev.target && ["INPUT", "SELECT", "TEXTAREA"].includes(ev.target.tagName)) return;
+      if (ev.key === "Escape") { closeModals(); return; }
+      if (ev.key === "ArrowLeft") { ev.preventDefault(); navigateStep(-1); }
+      else if (ev.key === "ArrowRight") { ev.preventDefault(); navigateStep(1); }
+      else if (ev.key === "ArrowUp") { ev.preventDefault(); navigateSibling(-1); }
+      else if (ev.key === "ArrowDown") { ev.preventDefault(); navigateSibling(1); }
+      else if (ev.key === "Home") { ev.preventDefault(); jumpToNode(studio.nodes[0]); }
+      else if (ev.key === "End") {
+        ev.preventDefault();
+        let cur = studio.nodes[0];
+        while (cur.children.length > 0) cur = cur.children[0];
+        jumpToNode(cur);
+      } else if (ev.key === " ") {
+        ev.preventDefault();
+        $("btn-ponder-toggle").click();
+      } else if (ev.key.toLowerCase() === "a") { $("btn-auto-play").click(); }
+      else if (ev.key.toLowerCase() === "v") { $("chk-candidates").click(); }
+      else if (ev.key.toLowerCase() === "o") { $("chk-ownership").click(); }
+      else if (ev.key.toLowerCase() === "r") { $("btn-review").click(); }
+    });
+  }
+
+  function setSetupTool(tool) {
+    studio.setupTool = tool;
+    $("setup-tool-black").classList.toggle("active", tool === "black");
+    $("setup-tool-white").classList.toggle("active", tool === "white");
+    $("setup-tool-erase").classList.toggle("active", tool === "erase");
+  }
+
+  async function boot() {
+    const resp = await fetch("/api/models");
+    const data = await resp.json();
+    studio.models = data.models || [];
+    studio.presets = data.presets || [];
+    studio.modelById = Object.fromEntries(studio.models.map(m => [m.id, m]));
+    populateSelectors();
+    bindEvents();
+    initTree(new GameState(15, 40, 40), "开局");
+    renderStatus();
+    drawBoard();
+    drawTree();
+    drawChart();
+    connectWs();
+  }
+
+  boot().catch(err => console.error("Boot failed:", err));
+})();
