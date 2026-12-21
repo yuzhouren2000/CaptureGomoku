@@ -16,3 +16,4 @@ build/
 dist/
 *.egg-info/
 models/
+models_onnx/

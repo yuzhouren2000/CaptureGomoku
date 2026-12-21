@@ -749,10 +749,34 @@ class LiveMCTSEngine:
             if cancel_flag is not None and cancel_flag.is_set():
                 break
             mid = meta["id"]
+            if state.done:
+                raw_wb = 1.0 if state.winner == BLACK else (0.0 if state.winner == WHITE else 0.5)
+                rows.append(
+                    {
+                        "id": mid,
+                        "level": meta["level"],
+                        "name": meta["name"],
+                        "short_name": meta["short_name"],
+                        "elo": meta["elo"],
+                        "run": meta["run"],
+                        "iter": meta["iter"],
+                        "raw_win_black": raw_wb,
+                        "mcts_win_black": raw_wb,
+                        "pred_diff_black": float(state.reserve_black - state.reserve_white),
+                        "top_move": "-",
+                        "top_action": -1,
+                        "top_visits": 0,
+                        "top_winrate": None,
+                        "top3": [],
+                    }
+                )
+                if progress_cb is not None:
+                    progress_cb(idx + 1, total, rows[-1])
+                continue
             # Fresh search per model
             self.model_id = None
             self.set_position(state, mid)
-            while self.root is not None and self.root.visits < int(sims_per_model):
+            while self.root is not None and not self.root.state.done and self.root.visits < int(sims_per_model):
                 self.step_batch(batch_size=self.batch_size)
             snap = self.snapshot(top_k=3, include_heatmaps=False)
             top1 = snap["candidates"][0] if snap["candidates"] else None

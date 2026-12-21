@@ -1,6 +1,18 @@
 (function () {
   "use strict";
 
+  const CFG = Object.assign(
+    {
+      mode: "ws",
+      modelsUrl: "/api/models",
+      replaysUrl: "/api/replays",
+      modelsBase: "./models/",
+      dashboardUrl: "../",
+      workerUrl: "./engine_worker.js",
+    },
+    window.STUDIO_CONFIG || {}
+  );
+
   // ==================== Constants & Rules Engine (1:1 with game_py.py) ====================
   const BLACK = 1, WHITE = -1, EMPTY = 0;
   const PHASE_PLACE = 0, PHASE_CHOOSE_LINE = 1, PHASE_REMOVE = 2;
@@ -278,8 +290,11 @@
     presets: [],
     modelById: {},
     ws: null,
+    worker: null,
     wsConnected: false,
     wsRetryTimer: null,
+    engineBackend: "wasm",
+    engineReady: false,
     reqSeq: 1,
     pendingAiReqId: null,
     // Variation tree
@@ -438,8 +453,53 @@
     return path;
   }
 
-  // ==================== WebSocket Communication ====================
+  // ==================== Transport (Local WS or Static Worker) ====================
+  function setEnginePill() {
+    const pill = $("ws-pill");
+    if (!pill) return;
+    if (CFG.mode === "static" && studio.engineReady) {
+      const label = studio.engineBackend === "webgpu" ? "WebGPU 就绪" : "WASM 就绪";
+      pill.textContent = label;
+      pill.className = "pill pill-ok";
+    }
+  }
+
   function connectWs() {
+    if (CFG.mode === "static") {
+      const pill = $("ws-pill");
+      pill.textContent = "初始化引擎...";
+      pill.className = "pill pill-warn";
+      try {
+        const worker = new Worker(CFG.workerUrl);
+        studio.worker = worker;
+        studio.wsConnected = true;
+        worker.onmessage = ev => {
+          try {
+            handleWsMessage(ev.data);
+          } catch (err) {
+            console.error("Worker msg error", err);
+          }
+        };
+        worker.onerror = err => {
+          studio.wsConnected = false;
+          pill.textContent = "引擎异常";
+          pill.className = "pill pill-err";
+          console.error("Worker error", err);
+        };
+        worker.postMessage({
+          type: "init",
+          models: studio.models,
+          modelsBase: CFG.modelsBase,
+        });
+      } catch (err) {
+        studio.wsConnected = false;
+        pill.textContent = "Worker 启动失败";
+        pill.className = "pill pill-err";
+        console.error("Worker init error", err);
+      }
+      return;
+    }
+
     const proto = location.protocol === "https:" ? "wss:" : "ws:";
     const ws = new WebSocket(`${proto}//${location.host}/ws`);
     studio.ws = ws;
@@ -471,6 +531,12 @@
   }
 
   function wsSend(payload) {
+    if (CFG.mode === "static") {
+      if (studio.worker) {
+        studio.worker.postMessage(payload);
+      }
+      return;
+    }
     if (studio.ws && studio.ws.readyState === WebSocket.OPEN) {
       studio.ws.send(JSON.stringify(payload));
     }
@@ -478,6 +544,7 @@
 
   function startPondering() {
     if (!studio.wsConnected || !studio.currentNode || studio.setupMode) return;
+    if (CFG.mode === "static" && !studio.engineReady) return;
     const st = studio.currentNode.state;
     if (st.done) {
       wsSend({ type: "ponder_stop" });
@@ -500,7 +567,30 @@
   }
 
   function handleWsMessage(msg) {
-    if (msg.type === "ponder_update") {
+    if (msg.type === "engine_status") {
+      studio.engineBackend = msg.backend || "wasm";
+      if (studio.engineReady) setEnginePill();
+      return;
+    } else if (msg.type === "engine_ready") {
+      studio.engineReady = true;
+      studio.engineBackend = msg.backend || studio.engineBackend;
+      setEnginePill();
+      if (studio.ponderEnabled) startPondering();
+      return;
+    } else if (msg.type === "model_loading") {
+      const pill = $("ws-pill");
+      if (pill) {
+        if (msg.cached) {
+          pill.textContent = `加载 ${modelShortName(msg.model_id)}...`;
+        } else {
+          const pct = msg.total > 0 ? Math.round((msg.loaded / msg.total) * 100) : 0;
+          pill.textContent = `加载 ${modelShortName(msg.model_id)} ${pct}%`;
+        }
+        pill.className = "pill pill-warn";
+      }
+      return;
+    } else if (msg.type === "ponder_update") {
+      if (CFG.mode === "static" && studio.engineReady) setEnginePill();
       const node = studio.currentNode;
       if (node) {
         node.analysis = msg;
@@ -571,6 +661,8 @@
       $("compare-status").textContent = `对比完成 (${studio.compareRows.length} 个模型)`;
       $("compare-progress-bar").style.width = "100%";
       renderCompareTableAndChart();
+      if (CFG.mode === "static" && studio.engineReady) setEnginePill();
+      if (studio.ponderEnabled && !studio.autoPlay) startPondering();
     } else if (msg.type === "analyze_game_progress") {
       if (msg.req_id !== studio.reviewReqId) return;
       studio.reviewPlies.push(msg.entry);
@@ -596,6 +688,8 @@
       }
       drawChart();
       drawTree();
+      if (CFG.mode === "static" && studio.engineReady) setEnginePill();
+      if (studio.ponderEnabled && !studio.autoPlay) startPondering();
     } else if (msg.type === "error") {
       console.error("Server error:", msg.message);
     }
@@ -1847,15 +1941,35 @@
       const sel = $("replay-select");
       sel.innerHTML = "";
       try {
-        const resp = await fetch("/api/replays");
+        const resp = await fetch(CFG.replaysUrl);
         const data = await resp.json();
-        studio.replays = data.replays || [];
+        let list = [];
+        if (Array.isArray(data)) {
+          list = data.map((g, idx) => {
+            const n = g.n || 15;
+            const rb = g.rb || 40;
+            const rw = g.rw || 40;
+            const w = g.winner || 0;
+            const wLbl = w === 1 ? "黑胜" : (w === -1 ? "白胜" : "和局");
+            const moves = Array.isArray(g.moves) ? g.moves : [];
+            return Object.assign({}, g, {
+              index: idx,
+              label: `#${idx + 1} · ${n}×${n} · ${rb}v${rw} · ${wLbl} · ${moves.length}手`,
+            });
+          });
+        } else {
+          list = data.replays || [];
+        }
+        studio.replays = list;
         studio.replays.forEach((r, idx) => {
           const opt = document.createElement("option");
           opt.value = String(idx);
           opt.textContent = r.label;
           sel.appendChild(opt);
         });
+        if (!list.length) {
+          sel.innerHTML = `<option value="">无可用棋谱</option>`;
+        }
       } catch (e) {
         sel.innerHTML = `<option value="">无可用棋谱</option>`;
       }
@@ -1920,10 +2034,38 @@
   }
 
   async function boot() {
-    const resp = await fetch("/api/models");
+    if (CFG.mode === "static") {
+      // Snappier defaults for browser ONNX play + dashboard link
+      const mv = $("engine-max-visits");
+      if (mv) mv.value = "800";
+      const bs = $("black-sims");
+      if (bs) bs.value = "64";
+      const ws = $("white-sims");
+      if (ws) ws.value = "64";
+      const topStatus = document.querySelector(".top-status");
+      if (topStatus && !document.getElementById("btn-dashboard-link")) {
+        const a = document.createElement("a");
+        a.id = "btn-dashboard-link";
+        a.href = CFG.dashboardUrl;
+        a.className = "btn";
+        a.style.textDecoration = "none";
+        a.textContent = "← 训练看板";
+        topStatus.insertBefore(a, topStatus.firstChild);
+      }
+    }
+    const resp = await fetch(CFG.modelsUrl);
     const data = await resp.json();
-    studio.models = data.models || [];
-    studio.presets = data.presets || [];
+    if (Array.isArray(data)) {
+      studio.models = data;
+      studio.presets = [
+        { id: "human", name: "人类 (Human)" },
+        { id: "heuristic", name: "启发式规则 (Heuristic)" },
+        ...data.map(m => ({ id: m.id, name: m.name, level: m.level, elo: m.elo })),
+      ];
+    } else {
+      studio.models = data.models || [];
+      studio.presets = data.presets || [];
+    }
     studio.modelById = Object.fromEntries(studio.models.map(m => [m.id, m]));
     populateSelectors();
     bindEvents();
