@@ -980,6 +980,7 @@
     const n = st.n;
     const { size, pad, cell } = computeGeometry(n);
     const stoneR = cell * 0.44;
+    const compact = window.innerWidth <= 760;
 
     // Background
     if (studio.darkBoard) {
@@ -997,7 +998,6 @@
     ctx.fillRect(0, 0, size, size);
 
     // Grid lines
-    const compact = window.innerWidth <= 760;
     ctx.strokeStyle = studio.darkBoard ? "#64748b" : "#3d2810";
     ctx.lineWidth = compact ? 2.2 : 1.4;
     for (let i = 0; i < n; i++) {
@@ -1029,7 +1029,8 @@
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       for (let i = 0; i < n; i++) {
-        const [x, y] = boardToPixel(0, i, n);
+        const x = pad + i * cell;
+        const y = pad + i * cell;
         ctx.fillText(COLS[i], x, 18);
         ctx.fillText(COLS[i], x, size - 16);
         ctx.fillText(String(i + 1), 16, y);
@@ -1249,7 +1250,7 @@
         const colorSet = lizzieColor(c.winrate_loss, isBest);
         const wrPct = (c.winrate_black * 100).toFixed(1);
         const visTxt = formatVisits(c.visits);
-        const rad = isBest ? stoneR * 0.98 : stoneR * 0.82;
+        const rad = isBest ? stoneR * 1.0 : stoneR * 0.86;
 
         ctx.save();
         ctx.beginPath();
@@ -1262,10 +1263,12 @@
         ctx.fillStyle = colorSet.text;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        ctx.font = `bold ${isBest ? 11 : 10}px Segoe UI, sans-serif`;
-        ctx.fillText(wrPct, x, y - rad * 0.22);
-        ctx.font = `${isBest ? 9.5 : 8.5}px Segoe UI, sans-serif`;
-        ctx.fillText(visTxt, x, y + rad * 0.34);
+        const fMain = Math.max(9.5, Math.min(12.5, rad * 0.56));
+        const fSub = Math.max(7.5, Math.min(9.5, rad * 0.44));
+        ctx.font = `bold ${fMain.toFixed(1)}px Segoe UI, sans-serif`;
+        ctx.fillText(wrPct, x, y - rad * 0.32);
+        ctx.font = `${fSub.toFixed(1)}px Segoe UI, sans-serif`;
+        ctx.fillText(visTxt, x, y + rad * 0.42);
         ctx.restore();
 
         studio.bubbleHit.push({ idx: c.action, x, y, rad, candidate: c });
