@@ -139,6 +139,33 @@ def _stage_defaults(stage: str) -> Dict[str, object]:
             "arena_sims": 80,
             "allowed_sizes": [7, 9, 11, 13, 15],
         }
+    if stage == "finetune":
+        return {
+            "games_per_iter": 112,
+            "sizes_per_iter": 2,
+            "size_weights": STAGE23_WEIGHTS,
+            "full_sims": 512,
+            "fast_sims": 112,
+            "full_prob": 0.35,
+            "num_concurrent": 96,
+            "parallel_leaves": 4,
+            "temp_moves": 8,
+            "late_temp": 0.05,
+            "train_steps": 260,
+            "target_sample_reuse": 1.0,
+            "min_train_steps": 60,
+            "max_train_steps": 260,
+            "batch_size": 256,
+            "max_buffer_samples": 360_000,
+            "lr": 5e-5,
+            "eval_every": 5,
+            "anchor_every": 15,
+            "heur_games_per_cfg": 2,
+            "heur_sims": 48,
+            "arena_games_per_cfg": 12,
+            "arena_sims": 112,
+            "allowed_sizes": [7, 9, 11, 13, 15],
+        }
     if stage == "train":
         return _stage_defaults("stage2")
     raise ValueError(f"Unknown mode/stage '{stage}'")
@@ -217,6 +244,12 @@ def _compute_lr(
 ) -> float:
     if mode == "smoke":
         return base_lr
+    if mode == "finetune":
+        if cu_progress is not None:
+            p = min(1.0, max(0.0, float(cu_progress)))
+        else:
+            p = min(1.0, max(0.0, (it - 1) / max(1, max_iters - 1)))
+        return base_lr * (0.25 + 0.75 * 0.5 * (1.0 + math.cos(math.pi * p)))
     if it <= warmup_iters:
         return base_lr * (0.25 + 0.75 * (it / max(1, warmup_iters)))
     if mode == "auto":
@@ -286,6 +319,7 @@ def run_pipeline(
     init_from_path: str = "",
     skip_stage1: bool = False,
     reset_value_head: bool = False,
+    reset_to_best: bool = False,
 ) -> Path:
     if device_str is None:
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -505,6 +539,26 @@ def run_pipeline(
     budget["cu_per_hour"] = effective_cu_rate
     _atomic_write_text(budget_path, json.dumps(budget, indent=2))
 
+    if mode == "finetune" and (
+        budget.get("finetune_start_cu") is None
+        or int(budget.get("finetune_reset_iter", -1)) >= start_iter
+    ):
+        if budget.get("finetune_start_cu") is None:
+            budget["finetune_start_cu"] = round(float(budget["cu_used"]), 4)
+        budget["finetune_reset_iter"] = int(start_iter)
+        if reset_to_best and ckpt is not None and best_path.exists():
+            model.load_state_dict(best_model.state_dict())
+            ema_model.load_state_dict(best_model.state_dict())
+            optimizer.state.clear()
+            scaler = torch.amp.GradScaler("cuda", enabled=use_scaler)
+            best_iter_src = best_ckpt.get("iteration", "?") if isinstance(best_ckpt, dict) else "?"
+            budget["finetune_reset_from_best_iter"] = best_iter_src
+            print(
+                f"[FINETUNE] Reset model & EMA weights to best.pt (iter={best_iter_src}) "
+                f"and cleared optimizer state before iter {start_iter} "
+                f"(finetune_start_cu={float(budget['finetune_start_cu']):.3f}/{max_cu:.2f})."
+            )
+
     n_params = sum(p.numel() for p in model.parameters())
     print(
         f"Pipeline start: run={run_name}, preset={preset} ({n_params:,} params), "
@@ -572,8 +626,12 @@ def run_pipeline(
         base_lr = lr if lr is not None else float(cfg["lr"])
         cu_progress: Optional[float] = None
         if max_cu > 0:
-            span = max(1e-6, float(max_cu) - float(budget.get("start_cu", 0.0)))
-            cu_progress = (float(budget["cu_used"]) - float(budget.get("start_cu", 0.0))) / span
+            if active_stage == "finetune" and budget.get("finetune_start_cu") is not None:
+                base_cu = float(budget["finetune_start_cu"])
+            else:
+                base_cu = float(budget.get("start_cu", 0.0))
+            span = max(1e-6, float(max_cu) - base_cu)
+            cu_progress = (float(budget["cu_used"]) - base_cu) / span
         cur_lr = _compute_lr(it, max_iters, base_lr, mode, cu_progress=cu_progress)
         for pg in optimizer.param_groups:
             pg["lr"] = cur_lr
@@ -879,7 +937,7 @@ def main() -> None:
         "--mode",
         type=str,
         default="auto",
-        choices=["smoke", "train", "stage1", "stage2", "stage3", "auto"],
+        choices=["smoke", "train", "stage1", "stage2", "stage3", "finetune", "auto"],
     )
     parser.add_argument("--max-iters", type=int, default=100)
     parser.add_argument("--lr", type=float, default=None)
@@ -901,6 +959,7 @@ def main() -> None:
     parser.add_argument("--init-from-path", type=str, default="", help="Warm-start weights from a local checkpoint .pt file")
     parser.add_argument("--skip-stage1", action="store_true", help="Skip stage1 in auto curriculum (warm-start directly into stage2/3)")
     parser.add_argument("--reset-value-head", action="store_true", help="Re-initialize value_head when warm-starting from another run")
+    parser.add_argument("--reset-to-best", action="store_true", help="On first entry to finetune mode, load best.pt into model/EMA and reset optimizer state")
     args = parser.parse_args()
 
     run_pipeline(
@@ -928,6 +987,7 @@ def main() -> None:
         init_from_path=args.init_from_path,
         skip_stage1=args.skip_stage1,
         reset_value_head=args.reset_value_head,
+        reset_to_best=args.reset_to_best,
     )
 
 

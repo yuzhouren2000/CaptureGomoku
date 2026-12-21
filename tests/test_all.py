@@ -1293,6 +1293,148 @@ class TestMCTSAndPipeline(unittest.TestCase):
             rec2 = json.loads(mpath_after.read_text(encoding="utf-8").splitlines()[1])
             self.assertTrue(rec2.get("promoted_best"))
 
+    def test_finetune_defaults_and_lr_schedule(self) -> None:
+        from capture_gomoku.pipeline import _compute_lr, _stage_defaults
+
+        self.assertEqual(resolve_active_stage("finetune", 212, cu_used=108.0, max_cu=120.0), "finetune")
+        cfg = _stage_defaults("finetune")
+        self.assertEqual(cfg["full_sims"], 512)
+        self.assertEqual(cfg["fast_sims"], 112)
+        self.assertEqual(cfg["lr"], 5e-5)
+        self.assertEqual(cfg["max_buffer_samples"], 360_000)
+        self.assertEqual(cfg["games_per_iter"], 112)
+        self.assertAlmostEqual(_compute_lr(212, 400, 5e-5, "finetune", cu_progress=0.0), 5e-5, places=9)
+        self.assertAlmostEqual(_compute_lr(212, 400, 5e-5, "finetune", cu_progress=0.5), 3.125e-5, places=9)
+        self.assertAlmostEqual(_compute_lr(212, 400, 5e-5, "finetune", cu_progress=1.0), 1.25e-5, places=9)
+
+    def test_finetune_reset_to_best_idempotent(self) -> None:
+        from unittest import mock
+        from capture_gomoku import pipeline as pl
+
+        orig_defaults = pl._stage_defaults
+
+        def fast_defaults(stage: str):
+            cfg = dict(orig_defaults(stage))
+            if stage in ("smoke", "finetune"):
+                cfg.update({
+                    "full_sims": 6,
+                    "fast_sims": 4,
+                    "num_concurrent": 1,
+                    "parallel_leaves": 1,
+                    "batch_size": 8,
+                    "eval_every": 999,
+                })
+            return cfg
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            run_name = "finetune_reset_test"
+            with (
+                mock.patch.object(pl, "_stage_defaults", side_effect=fast_defaults),
+                mock.patch.object(
+                    pl,
+                    "eval_vs_heuristic",
+                    return_value={"nn_wins": 6, "heur_wins": 0, "draws": 0, "win_score": 1.0, "per_config": {}},
+                ),
+                mock.patch.object(
+                    pl,
+                    "eval_vs_model",
+                    return_value={"a_wins": 7, "b_wins": 4, "draws": 1, "win_score": 0.625, "per_config": {}},
+                ),
+                mock.patch.object(pl, "evaluate_opening_komi", return_value=[]),
+            ):
+                mpath = run_pipeline(
+                    drive_dir=tdir,
+                    run_name=run_name,
+                    preset="tiny",
+                    mode="smoke",
+                    max_iters=1,
+                    device_str="cpu",
+                    allowed_sizes=[7],
+                    games_per_iter=2,
+                    train_steps_per_iter=1,
+                )
+                run_dir = mpath.parent
+                ckpt_dir = run_dir / "checkpoints"
+                latest_path = ckpt_dir / "latest.pt"
+                best_path = ckpt_dir / "best.pt"
+                budget_path = run_dir / "budget.json"
+
+                budget = json.loads(budget_path.read_text(encoding="utf-8"))
+                budget["cu_used"] = 10.0
+                budget_path.write_text(json.dumps(budget, indent=2), encoding="utf-8")
+
+                best_ckpt = torch.load(best_path, map_location="cpu", weights_only=False)
+                for v in best_ckpt["model"].values():
+                    if torch.is_floating_point(v):
+                        v.fill_(0.05)
+                torch.save(best_ckpt, best_path)
+
+                latest_ckpt = torch.load(latest_path, map_location="cpu", weights_only=False)
+                for key in ("model", "ema_model"):
+                    for v in latest_ckpt[key].values():
+                        if torch.is_floating_point(v):
+                            v.fill_(-0.50)
+                torch.save(latest_ckpt, latest_path)
+
+                mpath2 = run_pipeline(
+                    drive_dir=tdir,
+                    run_name=run_name,
+                    preset="tiny",
+                    mode="finetune",
+                    reset_to_best=True,
+                    max_iters=2,
+                    max_cu=20.0,
+                    cu_per_hour=1.0,
+                    device_str="cpu",
+                    allowed_sizes=[7],
+                    games_per_iter=2,
+                    train_steps_per_iter=1,
+                )
+                budget2 = json.loads(budget_path.read_text(encoding="utf-8"))
+                self.assertEqual(budget2.get("finetune_start_cu"), 10.0)
+                self.assertEqual(budget2.get("finetune_reset_iter"), 2)
+                rows2 = [json.loads(line) for line in mpath2.read_text(encoding="utf-8").splitlines() if line.strip()]
+                rec2 = rows2[-1]
+                self.assertEqual(rec2["iteration"], 2)
+                self.assertEqual(rec2["stage"], "finetune")
+                self.assertAlmostEqual(rec2["lr"], 5e-5, places=6)
+                latest_after2 = torch.load(latest_path, map_location="cpu", weights_only=False)
+                vals2 = [v.float().mean().item() for v in latest_after2["model"].values() if torch.is_floating_point(v)]
+                self.assertGreater(sum(vals2) / len(vals2), -0.1)
+
+                best_ckpt["model"] = {
+                    k: (v.fill_(0.90) if torch.is_floating_point(v) else v) for k, v in best_ckpt["model"].items()
+                }
+                torch.save(best_ckpt, best_path)
+
+                budget2["cu_used"] = 15.0
+                budget_path.write_text(json.dumps(budget2, indent=2), encoding="utf-8")
+
+                mpath3 = run_pipeline(
+                    drive_dir=tdir,
+                    run_name=run_name,
+                    preset="tiny",
+                    mode="finetune",
+                    reset_to_best=True,
+                    max_iters=3,
+                    max_cu=20.0,
+                    cu_per_hour=1.0,
+                    device_str="cpu",
+                    allowed_sizes=[7],
+                    games_per_iter=2,
+                    train_steps_per_iter=1,
+                )
+                budget3 = json.loads(budget_path.read_text(encoding="utf-8"))
+                self.assertEqual(budget3.get("finetune_start_cu"), 10.0)
+                rows3 = [json.loads(line) for line in mpath3.read_text(encoding="utf-8").splitlines() if line.strip()]
+                rec3 = rows3[-1]
+                self.assertEqual(rec3["iteration"], 3)
+                self.assertLess(rec3["lr"], rec2["lr"])
+                latest_after3 = torch.load(latest_path, map_location="cpu", weights_only=False)
+                vals3 = [v.float().mean().item() for v in latest_after3["model"].values() if torch.is_floating_point(v)]
+                self.assertLess(sum(vals3) / len(vals3), 0.4)
+
 
 @unittest.skipUnless(HAS_CPP_ENGINE, "C++ extension _capture_gomoku_cpp not built")
 class TestCppParity(unittest.TestCase):
