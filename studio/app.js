@@ -611,9 +611,9 @@
         renderAnalysisPanel(studio.currentNode && studio.currentNode.analysis);
         return;
       }
-      // Record AI metadata on new node
+      // Record AI metadata on new node (do not trigger inside onPositionChanged; handled cleanly below)
       playMoveOnTree(res.action, {
-        triggerAi: studio.autoPlay,
+        triggerAi: false,
         fromUser: false,
         desc: `${res.label} (${res.visits || 0} visits)`,
       });
@@ -646,7 +646,15 @@
         drawChart();
         drawTree();
       }
-      if (studio.autoPlay && !cur.state.done) {
+      // Continue AI automatically for CHOOSE_LINE, REMOVE, and bonus/chain moves in Human vs AI
+      const aiContinues =
+        cur &&
+        !cur.state.done &&
+        (studio.autoPlay ||
+          (cur.parent &&
+            cur.state.to_play === cur.parent.state.to_play &&
+            isAiSide(cur.state.to_play)));
+      if (aiContinues) {
         scheduleAiIfNeeded();
       } else if (studio.ponderEnabled && !studio.autoPlay) {
         startPondering();
