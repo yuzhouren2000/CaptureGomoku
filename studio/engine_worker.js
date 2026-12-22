@@ -1109,16 +1109,19 @@
         }
       }
 
-      const children = root.children.slice().sort((a, b) => (b.visits - a.visits) || (b.prior - a.prior));
+      // When MCTS has visited the root, only expose searched (visits > 0) candidates;
+      // before the first simulation (visits === 0, e.g. pure-policy mode), keep prior-ranked moves
+      const pool = rootVisits > 0 ? root.children.filter(ch => ch.visits > 0) : root.children.slice();
+      const children = pool.sort((a, b) => (b.visits - a.visits) || (b.prior - a.prior));
       const candidates = [];
       for (let i = 0; i < Math.min(children.length, topK); i++) {
         const ch = children[i];
         const vc = ch.visits;
         // ch.value_sum is accumulated in parent (st.to_play) perspective during backprop
-        const moverVal = vc > 0 ? (ch.value_sum / vc) : (2.0 * ch.raw_win_cur - 1.0);
+        const moverVal = vc > 0 ? (ch.value_sum / vc) : (2.0 * root.raw_win_cur - 1.0);
         const moverWinrate = 0.5 * (moverVal + 1.0);
         const winrateBlack = st.to_play === BLACK ? moverWinrate : (1.0 - moverWinrate);
-        const winrateLoss = Math.max(0.0, rootQCur - moverVal) * 0.5;
+        const winrateLoss = vc > 0 ? Math.max(0.0, rootQCur - moverVal) * 0.5 : 0.0;
         const prior = ch.prior;
         const visitShare = vc > 0 ? vc / Math.max(1, rootVisits) : 0.0;
         const lcb = 0.5 * prior + 0.5 * visitShare;
