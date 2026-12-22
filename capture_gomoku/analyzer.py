@@ -251,6 +251,7 @@ class _Node:
         "children",
         "state",
         "raw_win_cur",
+        "eval_val_cur",
         "pred_diff_cur",
         "pred_rem",
         "raw_policy",
@@ -281,6 +282,7 @@ class _Node:
         self.children: List[_Node] = []
         self.state = state
         self.raw_win_cur: float = 0.5
+        self.eval_val_cur: float = 0.0
         self.pred_diff_cur: float = 0.0
         self.pred_rem: float = 0.0
         self.raw_policy: Optional[np.ndarray] = None
@@ -377,6 +379,7 @@ class LiveMCTSEngine:
             logits = policies[eval_idx]
             val = float(values[eval_idx])
             nd.raw_win_cur = float(win_probs[eval_idx])
+            nd.eval_val_cur = val
             nd.pred_diff_cur = float(pred_diffs[eval_idx])
             nd.pred_rem = float(pred_rems[eval_idx])
             nd.raw_policy = logits.copy()
@@ -423,14 +426,29 @@ class LiveMCTSEngine:
         ):
             if _states_equal(self.root.state, state):
                 return
-            # Try subtree reuse if state is an expanded child of current root
+            # Only reuse an expanded, visited child whose state is already materialized and matches
+            old_to_play = self.root.to_play
             for ch in self.root.children:
-                if ch.state is None and ch.parent is not None and ch.parent.state is not None:
-                    st_try = ch.parent.state.clone()
-                    st_try.step(ch.action)
-                    ch.state = st_try
-                if ch.state is not None and _states_equal(ch.state, state):
+                if (
+                    ch.expanded
+                    and ch.visits > 0
+                    and ch.state is not None
+                    and _states_equal(ch.state, state)
+                ):
                     ch.parent = None
+                    ch.prior = 1.0
+                    ch.to_play = ch.state.to_play
+                    ch.is_terminal = ch.state.done
+                    if ch.state.done:
+                        ch.terminal_val = 0.0 if ch.state.winner == EMPTY else (1.0 if ch.state.winner == ch.state.to_play else -1.0)
+                    if old_to_play != ch.to_play:
+                        ch.value_sum = -ch.value_sum
+                    # Clear any residual virtual loss in reused subtree
+                    stack = [ch]
+                    while stack:
+                        nd_clr = stack.pop()
+                        nd_clr.vloss = 0
+                        stack.extend(nd_clr.children)
                     self.root = ch
                     return
         self.model_id = model_id
@@ -487,8 +505,13 @@ class LiveMCTSEngine:
         seen_ids = set()
         for _ in range(bs):
             path = self._select_leaf(c_puct=c_puct, fpu_reduction=fpu_reduction)
-            paths.append(path)
             leaf = path[-1]
+            if id(leaf) in seen_ids and not leaf.expanded:
+                for nd in path[1:]:
+                    if nd.vloss > 0:
+                        nd.vloss -= 1
+                break
+            paths.append(path)
             if id(leaf) not in seen_ids:
                 seen_ids.add(id(leaf))
                 leaves.append(leaf)
@@ -499,10 +522,7 @@ class LiveMCTSEngine:
 
         for path in paths:
             leaf = path[-1]
-            if leaf.is_terminal:
-                leaf_val = leaf.terminal_val
-            else:
-                leaf_val = leaf.value_sum / leaf.visits if leaf.visits > 0 else (2.0 * leaf.raw_win_cur - 1.0)
+            leaf_val = leaf.terminal_val if leaf.is_terminal else leaf.eval_val_cur
             # Clear virtual loss along path and backup same-player-aware values
             v_node = leaf_val
             for i in range(len(path) - 1, 0, -1):

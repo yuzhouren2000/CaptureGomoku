@@ -131,6 +131,54 @@ class TestStudioEngine(unittest.TestCase):
         self.assertIn("win_black", plies[0])
         self.assertIn("blunder_level", plies[0])
 
+    def test_subtree_reuse_unvisited_and_visited_preserves_to_play_and_takes_cap5(self) -> None:
+        # 1. Unvisited corner move after pondering must NOT corrupt root.to_play
+        engine = LiveMCTSEngine(self.registry, batch_size=8)
+        st0 = CaptureGomokuState(15, 40, 40)
+        engine.set_position(st0, "lv10")
+        for _ in range(4):
+            engine.step_batch(8)
+        st1 = st0.clone()
+        st1.step(210)  # A15 (unvisited during ponder)
+        engine.set_position(st1, "lv10")
+        self.assertEqual(engine.root.to_play, WHITE)
+        self.assertEqual(engine.root.to_play, engine.root.state.to_play)
+        self.assertIsNone(engine.root.parent)
+
+        # 2. Visited subtree reuse must negate value_sum when to_play changes
+        for _ in range(8):
+            engine.step_batch(8)
+        snap_before = engine.snapshot(top_k=5)
+        self.assertGreater(len(snap_before["candidates"]), 0)
+        best_c = snap_before["candidates"][0]
+        self.assertLess(best_c["winrate_loss"], 0.05)
+        self.assertLess(abs(best_c["winrate_black"] - snap_before["mcts_win_black"]), 0.15)
+        st2 = st1.clone()
+        st2.step(best_c["action"])
+        engine.set_position(st2, "lv10")
+        self.assertEqual(engine.root.to_play, st2.to_play)
+        self.assertIsNone(engine.root.parent)
+        snap_after = engine.snapshot(top_k=5)
+        self.assertLess(abs(snap_after["mcts_win_black"] - best_c["winrate_black"]), 0.25)
+
+        # 3. After pondering on Black's turn + unvisited Black move, White with rw=1 and 4-in-a-row must CAP5
+        st_cap = CaptureGomokuState(9, 20, 20)
+        # Black plays (0,0..0,3) on top edge; White builds (4,0..4,3) leaving (4,4) as CAP5
+        b_pts = [(0, 0), (0, 1), (0, 2), (0, 3)]
+        w_pts = [(4, 0), (4, 1), (4, 2), (4, 3)]
+        for (br, bc), (wr, wc) in zip(b_pts, w_pts):
+            st_cap.step(br * 9 + bc)
+            st_cap.step(wr * 9 + wc)
+        st_cap.reserve_white = 1  # non-CAP5 move leaves rw=0 (suicide)
+        engine.set_position(st_cap, "lv10")
+        for _ in range(2):
+            engine.step_batch(8)
+        st_cap_after_b = st_cap.clone()
+        st_cap_after_b.step(8 * 9 + 8)  # unvisited corner move I9 by Black
+        mv = engine.choose_move(st_cap_after_b, "lv10", num_sims=32)
+        self.assertEqual(engine.root.to_play, WHITE)
+        self.assertEqual(mv["action"], 4 * 9 + 4)
+
 
 class TestStudioServer(AioHTTPTestCase):
     async def get_application(self):

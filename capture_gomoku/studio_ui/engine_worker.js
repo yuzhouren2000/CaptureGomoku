@@ -657,6 +657,7 @@
       this.children = [];
       this.state = state;
       this.raw_win_cur = 0.5;
+      this.eval_val_cur = 0.0;
       this.pred_diff_cur = 0.0;
       this.pred_rem = 0.0;
       this.raw_policy = null;
@@ -711,14 +712,30 @@
         this.root.state !== null
       ) {
         if (statesEqual(this.root.state, state)) return;
+        const oldToPlay = this.root.to_play;
         for (const ch of this.root.children) {
-          if (ch.state === null && ch.parent && ch.parent.state) {
-            const stTry = ch.parent.state.clone();
-            stTry.step(ch.action);
-            ch.state = stTry;
-          }
-          if (ch.state !== null && statesEqual(ch.state, state)) {
+          if (
+            ch.expanded &&
+            ch.visits > 0 &&
+            ch.state !== null &&
+            statesEqual(ch.state, state)
+          ) {
             ch.parent = null;
+            ch.prior = 1.0;
+            ch.to_play = ch.state.to_play;
+            ch.is_terminal = ch.state.done;
+            if (ch.state.done) {
+              ch.terminal_val = ch.state.winner === EMPTY ? 0.0 : (ch.state.winner === ch.state.to_play ? 1.0 : -1.0);
+            }
+            if (oldToPlay !== ch.to_play) {
+              ch.value_sum = -ch.value_sum;
+            }
+            const stack = [ch];
+            while (stack.length > 0) {
+              const x = stack.pop();
+              x.vloss = 0;
+              for (const c of x.children) stack.push(c);
+            }
             this.root = ch;
             return;
           }
@@ -793,6 +810,7 @@
         const nd = active[i];
         const st = nd.state;
         nd.raw_win_cur = res.winProb[i];
+        nd.eval_val_cur = res.values[i];
         nd.pred_diff_cur = res.predDiff[i];
         nd.pred_rem = res.predRem[i];
 
@@ -922,8 +940,14 @@
       const seen = new Set();
       for (let i = 0; i < bs; i++) {
         const path = this.selectLeaf(cPuct, fpuReduction);
-        paths.push(path);
         const leaf = path[path.length - 1];
+        if (seen.has(leaf) && !leaf.expanded) {
+          for (let k = 1; k < path.length; k++) {
+            if (path[k].vloss > 0) path[k].vloss -= 1;
+          }
+          break;
+        }
+        paths.push(path);
         if (!seen.has(leaf)) {
           seen.add(leaf);
           leaves.push(leaf);
@@ -946,12 +970,7 @@
 
       for (const path of paths) {
         const leaf = path[path.length - 1];
-        let leafVal;
-        if (leaf.is_terminal) {
-          leafVal = leaf.terminal_val;
-        } else {
-          leafVal = leaf.visits > 0 ? (leaf.value_sum / leaf.visits) : (2.0 * leaf.raw_win_cur - 1.0);
-        }
+        const leafVal = leaf.is_terminal ? leaf.terminal_val : leaf.eval_val_cur;
         let vNode = leafVal;
         for (let i = path.length - 1; i >= 1; i--) {
           const nid = path[i];
