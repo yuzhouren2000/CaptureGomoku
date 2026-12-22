@@ -755,7 +755,13 @@
       const root = new MCTSNode(null, -1, state.to_play, 1.0, state.clone());
       this.root = root;
       if (!state.done) {
-        await this.evaluateNodes([root]);
+        try {
+          await this.evaluateNodes([root]);
+        } catch (err) {
+          this.model_id = null;
+          this.root = null;
+          throw err;
+        }
       }
     }
 
@@ -1417,6 +1423,8 @@
       this.bufferCache = new Map(); // id -> ArrayBuffer
       this._runChain = Promise.resolve();
       this.ready = false;
+      this.preferredBackend = "auto";
+      this.adapterInfo = null;
     }
 
     _serialized(fn) {
@@ -1425,14 +1433,42 @@
       return next;
     }
 
-    async init(models, modelsBase) {
+    async init(models, modelsBase, preferredBackend = "auto") {
       this.manifest = models || [];
       this.byId = {};
       for (const m of this.manifest) this.byId[m.id] = m;
       this.modelsBase = modelsBase || "./models/";
       if (!this.modelsBase.endsWith("/")) this.modelsBase += "/";
-      this._loadOrt();
+      this.preferredBackend = (preferredBackend === "wasm" || preferredBackend === "webgpu") ? preferredBackend : "auto";
+      if (!this.ort) this._loadOrt();
       await this._probeBackend();
+    }
+
+    async setPreferredBackend(preferredBackend) {
+      this.preferredBackend = (preferredBackend === "wasm" || preferredBackend === "webgpu") ? preferredBackend : "auto";
+      // Clear cached sessions so next inference uses the requested backend
+      const oldSessions = Array.from(this.sessions.values());
+      this.sessions.clear();
+      for (const ent of oldSessions) {
+        try {
+          if (ent && ent.session && typeof ent.session.release === "function") {
+            await this._serialized(() => ent.session.release());
+          }
+        } catch (_) {}
+      }
+      if (this.preferredBackend === "wasm") {
+        this.webgpuDisabled = true;
+        this.currentBackend = "wasm";
+      } else {
+        this.webgpuDisabled = false;
+        await this._probeBackend();
+      }
+      this.post({
+        type: "engine_status",
+        backend: this.currentBackend,
+        webgpu: this.currentBackend === "webgpu",
+        adapter_info: this.adapterInfo,
+      });
     }
 
     _loadOrt() {
@@ -1461,11 +1497,25 @@
 
     async _probeBackend() {
       this.currentBackend = "wasm";
+      this.adapterInfo = null;
+      if (this.preferredBackend === "wasm") {
+        this.webgpuDisabled = true;
+        this.post({ type: "engine_status", backend: "wasm", webgpu: false, adapter_info: null });
+        return;
+      }
       if (!this.webgpuDisabled && typeof navigator !== "undefined" && navigator.gpu) {
         try {
           const adapter = await navigator.gpu.requestAdapter();
           if (adapter) {
             this.currentBackend = "webgpu";
+            if (adapter.info) {
+              this.adapterInfo = {
+                vendor: adapter.info.vendor || "",
+                architecture: adapter.info.architecture || "",
+                device: adapter.info.device || "",
+                description: adapter.info.description || "",
+              };
+            }
           } else {
             this.webgpuDisabled = true;
           }
@@ -1475,7 +1525,12 @@
       } else {
         this.webgpuDisabled = true;
       }
-      this.post({ type: "engine_status", backend: this.currentBackend, webgpu: this.currentBackend === "webgpu" });
+      this.post({
+        type: "engine_status",
+        backend: this.currentBackend,
+        webgpu: this.currentBackend === "webgpu",
+        adapter_info: this.adapterInfo,
+      });
     }
 
     async _fetchModelBuffer(meta) {
@@ -1624,13 +1679,25 @@
       };
 
       let outputs;
+      const checkFinite = (outs) => {
+        const pl = outs.place_logits && outs.place_logits.data;
+        const vl = outs.value_logit && outs.value_logit.data;
+        if (!pl || !vl || !pl.length || !vl.length) return false;
+        for (let i = 0; i < vl.length; i++) if (!Number.isFinite(vl[i])) return false;
+        const step = Math.max(1, Math.floor(pl.length / 64));
+        for (let i = 0; i < pl.length; i += step) if (!Number.isFinite(pl[i])) return false;
+        return true;
+      };
       try {
         outputs = await runOnce(entry);
+        if (entry.backend === "webgpu" && !checkFinite(outputs)) {
+          throw new Error("WebGPU produced non-finite logits");
+        }
       } catch (e) {
         if (entry.backend === "webgpu") {
           this.webgpuDisabled = true;
           this.currentBackend = "wasm";
-          this.post({ type: "engine_status", backend: "wasm", webgpu: false, fallback_reason: String(e) });
+          this.post({ type: "engine_status", backend: "wasm", webgpu: false, fallback_reason: String(e), adapter_info: this.adapterInfo });
           // Release and recreate on WASM
           try {
             if (entry.session && typeof entry.session.release === "function") {
@@ -1792,11 +1859,27 @@
 
       if (mtype === "init") {
         try {
-          await registry.init(data.models || [], data.modelsBase || "./models/");
-          post({ type: "engine_ready", backend: registry.currentBackend });
+          await registry.init(data.models || [], data.modelsBase || "./models/", data.preferredBackend || "auto");
+          post({ type: "engine_ready", backend: registry.currentBackend, adapter_info: registry.adapterInfo });
         } catch (err) {
           post({ type: "error", message: `init error: ${err && err.message ? err.message : String(err)}` });
         }
+        return;
+      }
+
+      if (mtype === "set_backend") {
+        const pref = String(data.backend || "auto");
+        await stopPonder();
+        enqueueEngineOp(async () => {
+          try {
+            engine.model_id = null;
+            engine.root = null;
+            await registry.setPreferredBackend(pref);
+            post({ type: "engine_ready", backend: registry.currentBackend, adapter_info: registry.adapterInfo });
+          } catch (err) {
+            post({ type: "error", message: `set_backend error: ${err && err.message ? err.message : String(err)}` });
+          }
+        });
         return;
       }
 

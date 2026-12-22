@@ -295,7 +295,9 @@
     wsConnected: false,
     wsRetryTimer: null,
     engineBackend: "wasm",
+    adapterInfo: null,
     engineReady: false,
+    aiLog: [],
     reqSeq: 1,
     pendingAiReqId: null,
     pendingAiModelId: null,
@@ -422,6 +424,7 @@
     studio.activePonderId = null;
     studio.hoverCandidate = null;
     studio.pendingTap = null;
+    studio.aiLog = [];
     syncNewGameInputs(initialState.n, initialState.init_rb, initialState.init_rw);
   }
 
@@ -677,11 +680,16 @@
   function handleWsMessage(msg) {
     if (msg.type === "engine_status") {
       studio.engineBackend = msg.backend || "wasm";
+      if (msg.adapter_info !== undefined) studio.adapterInfo = msg.adapter_info;
+      if (msg.fallback_reason) {
+        showToast(`WebGPU 已回退到 WASM: ${msg.fallback_reason}`, "warn", 5000);
+      }
       if (studio.engineReady) setEnginePill();
       return;
     } else if (msg.type === "engine_ready") {
       studio.engineReady = true;
       studio.engineBackend = msg.backend || studio.engineBackend;
+      if (msg.adapter_info !== undefined) studio.adapterInfo = msg.adapter_info;
       setEnginePill();
       if (studio.ponderEnabled) startPondering();
       return;
@@ -751,6 +759,18 @@
         };
       }
       // Record AI metadata on new node (skip throwaway ponder_start; decide below)
+      if (prevNode) {
+        studio.aiLog.push({
+          ply: prevNode.moveNumber,
+          model: aiModelId,
+          backend: studio.engineBackend,
+          action: res.action,
+          label: res.label,
+          visits: res.visits || 0,
+          top3: (res.top_candidates || []).slice(0, 3).map(c => [c.label, c.visits, c.prior, c.winrate_black]),
+        });
+        if (studio.aiLog.length > 400) studio.aiLog.shift();
+      }
       playMoveOnTree(res.action, {
         triggerAi: false,
         fromUser: false,
@@ -1958,6 +1978,18 @@
       rw: root.state.init_rw,
       moves: mainLine.slice(1).map(nd => nd.action),
       winner: mainLine[mainLine.length - 1].state.winner,
+      meta: {
+        mode: CFG.mode,
+        build: CFG.build || "local",
+        black: $("black-select").value,
+        white: $("white-select").value,
+        black_sims: Number($("black-sims").value || 0),
+        white_sims: Number($("white-sims").value || 0),
+        engine: $("engine-select").value,
+        backend: studio.engineBackend,
+        adapter: studio.adapterInfo,
+        ai_log: studio.aiLog.slice(-40),
+      },
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
@@ -2301,6 +2333,22 @@
       if (studio.ponderEnabled && !studio.autoPlay) startPondering();
     };
     $("engine-max-visits").onchange = () => { if (studio.ponderEnabled && !studio.autoPlay) startPondering(); };
+    const backendSel = $("engine-backend");
+    if (backendSel) {
+      if (CFG.mode !== "static") {
+        backendSel.disabled = true;
+        backendSel.title = "本地 Python 服务模式固定使用 PyTorch CPU";
+      } else {
+        backendSel.onchange = () => {
+          invalidatePendingAi(true);
+          stopPondering();
+          studio.engineReady = false;
+          const pill = $("ws-pill");
+          if (pill) { pill.textContent = "切换后端..."; pill.className = "pill pill-warn"; }
+          wsSend({ type: "set_backend", backend: backendSel.value || "auto" });
+        };
+      }
+    }
     const onRoleChange = () => {
       invalidatePendingAi(true);
       renderStatus();
