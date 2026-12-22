@@ -686,7 +686,7 @@
       if (msg.self_test_diff !== undefined) studio.selfTestDiff = msg.self_test_diff;
       if (msg.fallback_reason) {
         studio.fallbackReason = msg.fallback_reason;
-        const prefix = msg.backend === "wasm" ? "WebGPU 自检未通过，已切换 WASM" : "WebGPU 自检异常";
+        const prefix = msg.backend === "wasm" ? "WebGPU 自检未通过，已切换 WASM" : "WebGPU 兼容提示";
         showToast(`${prefix}: ${msg.fallback_reason}`, "warn", 6000);
       }
       if (studio.engineReady) setEnginePill();

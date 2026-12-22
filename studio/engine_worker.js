@@ -947,7 +947,8 @@
     async stepBatch(batchSize = null, cPuct = 1.5, fpuReduction = 0.25) {
       if (this.root === null || this.root.state === null || this.root.state.done) return 0;
       const rootRef = this.root;
-      const bs = Math.max(1, batchSize || this.batch_size);
+      const maxBs = (this.registry && this.registry.currentBackend === "webgpu" && this.registry.webgpuBatchSize === 1) ? 1 : Infinity;
+      const bs = Math.min(maxBs, Math.max(1, batchSize || this.batch_size));
       const paths = [];
       const leaves = [];
       const seen = new Set();
@@ -1403,8 +1404,8 @@
 
   // ==================== Browser ONNX Runtime Registry ====================
   const ORT_CDN_BASES = [
-    "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.21.0/dist/",
-    "https://unpkg.com/onnxruntime-web@1.21.0/dist/",
+    "https://cdn.jsdelivr.net/npm/onnxruntime-web@1.31.1/dist/",
+    "https://unpkg.com/onnxruntime-web@1.31.1/dist/",
   ];
 
   class OnnxModelRegistry {
@@ -1426,6 +1427,7 @@
       this.preferredBackend = "auto";
       this.adapterInfo = null;
       this.webgpuVerified = false;
+      this.webgpuBatchSize = 8;
       this.webgpuFallbackReason = null;
       this.webgpuSelfTestDiff = null;
     }
@@ -1465,6 +1467,7 @@
       } else {
         this.webgpuDisabled = false;
         this.webgpuVerified = false;
+        this.webgpuBatchSize = 8;
         this.webgpuFallbackReason = null;
         this.webgpuSelfTestDiff = null;
         await this._probeBackend();
@@ -1615,58 +1618,80 @@
     }
 
     async _selfTestWebGpu(gpuSession, buf) {
-      // Compare WebGPU vs WASM CPU on a deterministic b=2, n=15 batch (catches silent mobile GPU corruption)
+      // Compare WebGPU vs WASM CPU on deterministic n=15 inputs (b=2 first, then b=1 fallback)
       const ort = this.ort;
-      const b = 2, n = 15, hw = n * n;
-      const rng = makeRng(20261223);
-      const sp = new Float32Array(b * NUM_SPATIAL_CHANNELS * hw);
-      const gf = new Float32Array(b * NUM_GLOBAL_FEATURES);
-      const lp = new Int32Array([-1, 112]);
-      for (let i = 0; i < sp.length; i++) sp[i] = rng() < 0.12 ? 1.0 : 0.0;
-      for (let i = 0; i < gf.length; i++) gf[i] = (rng() - 0.5) * 1.2;
-
-      const feeds = {
-        spatial: new ort.Tensor("float32", sp, [b, NUM_SPATIAL_CHANNELS, n, n]),
-        global_feats: new ort.Tensor("float32", gf, [b, NUM_GLOBAL_FEATURES]),
-        last_place_idx: new ort.Tensor("int32", lp, [b]),
-      };
+      const n = 15, hw = n * n;
+      const keys = ["place_logits", "remove_logits", "line_logits", "value_logit", "aux_pred"];
       const wasmSession = await this._createSession(buf, "wasm");
-      let gOut, wOut;
+
+      const runCheck = async (b) => {
+        const rng = makeRng(20261223 + b);
+        const sp = new Float32Array(b * NUM_SPATIAL_CHANNELS * hw);
+        const gf = new Float32Array(b * NUM_GLOBAL_FEATURES);
+        const lp = new Int32Array(b);
+        lp[0] = -1;
+        if (b > 1) lp[1] = 112;
+        for (let i = 0; i < sp.length; i++) sp[i] = rng() < 0.12 ? 1.0 : 0.0;
+        for (let i = 0; i < gf.length; i++) gf[i] = (rng() - 0.5) * 1.2;
+        const feeds = {
+          spatial: new ort.Tensor("float32", sp, [b, NUM_SPATIAL_CHANNELS, n, n]),
+          global_feats: new ort.Tensor("float32", gf, [b, NUM_GLOBAL_FEATURES]),
+          last_place_idx: new ort.Tensor("int32", lp, [b]),
+        };
+        const gOut = await this._serialized(() => gpuSession.run(feeds));
+        const wOut = await this._serialized(() => wasmSession.run(feeds));
+        let maxDiff = 0.0;
+        let badKey = null;
+        for (const k of keys) {
+          const ga = gOut[k] && gOut[k].data;
+          const wa = wOut[k] && wOut[k].data;
+          if (!ga || !wa || ga.length !== wa.length) {
+            return { ok: false, maxDiff: Infinity, badKey: k };
+          }
+          for (let i = 0; i < ga.length; i++) {
+            const gv = ga[i], wv = wa[i];
+            if (!Number.isFinite(gv) || !Number.isFinite(wv)) {
+              return { ok: false, maxDiff: Infinity, badKey: k };
+            }
+            const d = Math.abs(gv - wv);
+            if (d > maxDiff) { maxDiff = d; badKey = k; }
+          }
+        }
+        return { ok: maxDiff <= 0.05, maxDiff, badKey };
+      };
+
+      let res2;
       try {
-        gOut = await this._serialized(() => gpuSession.run(feeds));
-        wOut = await this._serialized(() => wasmSession.run(feeds));
+        res2 = await runCheck(2);
       } catch (e) {
         try { if (wasmSession && typeof wasmSession.release === "function") await this._serialized(() => wasmSession.release()); } catch (_) {}
-        return { ok: false, reason: `self-test error: ${e && e.message ? e.message : String(e)}`, maxDiff: Infinity, wasmSession: null };
+        return { ok: false, batchSize: 1, reason: `self-test error: ${e && e.message ? e.message : String(e)}`, maxDiff: Infinity, wasmSession: null };
+      }
+      if (res2.ok) {
+        try { if (wasmSession && typeof wasmSession.release === "function") await this._serialized(() => wasmSession.release()); } catch (_) {}
+        return { ok: true, batchSize: 8, reason: null, maxDiff: res2.maxDiff, wasmSession: null };
       }
 
-      const keys = ["place_logits", "remove_logits", "line_logits", "value_logit", "aux_pred"];
-      let maxDiff = 0.0;
-      let badKey = null;
-      for (const k of keys) {
-        const ga = gOut[k] && gOut[k].data;
-        const wa = wOut[k] && wOut[k].data;
-        if (!ga || !wa || ga.length !== wa.length) {
-          badKey = k; maxDiff = Infinity; break;
+      // b=2 failed: try b=1 in case only batched shaders are broken on this mobile GPU
+      try {
+        const res1 = await runCheck(1);
+        if (res1.ok) {
+          try { if (wasmSession && typeof wasmSession.release === "function") await this._serialized(() => wasmSession.release()); } catch (_) {}
+          return {
+            ok: true,
+            batchSize: 1,
+            reason: `WebGPU b=2 偏差 (${res2.badKey} maxDiff=${Number.isFinite(res2.maxDiff) ? res2.maxDiff.toFixed(4) : "NaN/Inf"})，已自动降级为 batch=1 WebGPU`,
+            maxDiff: res1.maxDiff,
+            wasmSession: null,
+          };
         }
-        for (let i = 0; i < ga.length; i++) {
-          const gv = ga[i], wv = wa[i];
-          if (!Number.isFinite(gv) || !Number.isFinite(wv)) {
-            badKey = k; maxDiff = Infinity; break;
-          }
-          const d = Math.abs(gv - wv);
-          if (d > maxDiff) { maxDiff = d; badKey = k; }
-        }
-        if (!Number.isFinite(maxDiff)) break;
-      }
-      if (Number.isFinite(maxDiff) && maxDiff <= 0.05) {
-        try { if (wasmSession && typeof wasmSession.release === "function") await this._serialized(() => wasmSession.release()); } catch (_) {}
-        return { ok: true, reason: null, maxDiff, wasmSession: null };
-      }
+      } catch (_) {}
+
       return {
         ok: false,
-        reason: `WebGPU 数值与 CPU 不一致 (${badKey || "logits"} maxDiff=${Number.isFinite(maxDiff) ? maxDiff.toFixed(4) : "NaN/Inf"})`,
-        maxDiff,
+        batchSize: 1,
+        reason: `WebGPU 数值与 CPU 不一致 (${res2.badKey || "logits"} maxDiff=${Number.isFinite(res2.maxDiff) ? res2.maxDiff.toFixed(4) : "NaN/Inf"})`,
+        maxDiff: res2.maxDiff,
         wasmSession,
       };
     }
@@ -1694,12 +1719,15 @@
             this.webgpuSelfTestDiff = Number.isFinite(st.maxDiff) ? Math.round(st.maxDiff * 100000) / 100000 : -1;
             if (st.ok) {
               this.webgpuVerified = true;
+              this.webgpuBatchSize = st.batchSize || 8;
+              this.webgpuFallbackReason = st.reason || null;
               this.post({
                 type: "engine_status",
                 backend: "webgpu",
                 webgpu: true,
                 adapter_info: this.adapterInfo,
                 self_test_diff: this.webgpuSelfTestDiff,
+                fallback_reason: st.reason || null,
               });
             } else if (this.preferredBackend !== "webgpu") {
               try { if (session && typeof session.release === "function") await this._serialized(() => session.release()); } catch (_) {}
@@ -1904,7 +1932,7 @@
     }
 
     function getBatchSize() {
-      return registry.currentBackend === "webgpu" ? 8 : 3;
+      return registry.currentBackend === "webgpu" ? (registry.webgpuBatchSize || 8) : 3;
     }
 
     async function stopPonder() {
