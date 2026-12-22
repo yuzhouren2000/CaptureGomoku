@@ -11,17 +11,21 @@
   <div id="app" class="studio-shell">
     <!-- Top Header -->
     <header class="topbar">
-      <div class="brand">
-        <span class="brand-stone black"></span>
-        <span class="brand-stone white"></span>
-        <div>
-          <h1>CaptureGomoku Studio</h1>
-          <span class="brand-sub">LizzieYzy 风格神经网络 + MCTS 实时复盘与对弈工作室</span>
+      <div class="topbar-main">
+        <div class="brand">
+          <span class="brand-stone black"></span>
+          <span class="brand-stone white"></span>
+          <div>
+            <h1>CaptureGomoku Studio</h1>
+            <span class="brand-sub">LizzieYzy 风格神经网络 + MCTS 实时复盘与对弈工作室</span>
+          </div>
+        </div>
+        <div class="topbar-pills">
+          <span id="ws-pill" class="pill pill-warn">连接中...</span>
+          <span id="eval-speed-pill" class="pill pill-muted">-- evals/s</span>
         </div>
       </div>
       <div class="top-status">
-        <span id="ws-pill" class="pill pill-warn">连接中...</span>
-        <span id="eval-speed-pill" class="pill pill-muted">-- evals/s</span>
         <button id="btn-new-game" class="btn btn-primary" title="新建对局">新对局</button>
         <button id="btn-setup-mode" class="btn" title="自由摆子分析">摆子模式</button>
         <button id="btn-compare" class="btn" title="对比全部 10 个模型">10模型对比</button>
@@ -186,6 +190,7 @@
         <div class="board-stage-inner">
           <div class="board-top-strip">
             <span id="board-pos-tag" class="pos-tag">15×15 · 40v40 · 第 0 手</span>
+            <span id="board-live-status" class="live-status-tag">黑方行棋 · 黑 40(0) / 白 40(0)</span>
             <span id="pv-hover-tag" class="pv-tag"></span>
           </div>
           <div class="board-canvas-wrap">
@@ -201,10 +206,12 @@
             <button id="btn-del-branch" class="btn btn-sm btn-danger" title="删除当前分支">删分支</button>
           </div>
           <div id="setup-bar" class="setup-bar hidden">
-            <div class="setup-row">
+            <div class="setup-row setup-tools">
               <button class="btn btn-sm active" id="setup-tool-black">画黑子</button>
               <button class="btn btn-sm" id="setup-tool-white">画白子</button>
               <button class="btn btn-sm" id="setup-tool-erase">擦除</button>
+            </div>
+            <div class="setup-row setup-params">
               <label>棋盘
                 <select id="setup-size" class="sel sel-sm">
                   <option value="7">7×7</option>
@@ -214,14 +221,16 @@
                   <option value="15" selected>15×15</option>
                 </select>
               </label>
-              <label>黑初始储备 <input id="setup-rb" type="number" min="1" max="225" step="1" value="40" class="num-input" /></label>
-              <label>白初始储备 <input id="setup-rw" type="number" min="1" max="225" step="1" value="40" class="num-input" /></label>
+              <label>黑子 <input id="setup-rb" type="number" min="1" max="225" step="1" value="40" class="num-input" /></label>
+              <label>白子 <input id="setup-rw" type="number" min="1" max="225" step="1" value="40" class="num-input" /></label>
               <label>轮到
                 <select id="setup-toplay" class="sel sel-sm">
                   <option value="1">黑方</option>
                   <option value="-1">白方</option>
                 </select>
               </label>
+            </div>
+            <div class="setup-row setup-actions">
               <button id="setup-apply" class="btn btn-sm btn-primary">应用并分析</button>
               <button id="setup-cancel" class="btn btn-sm">取消</button>
             </div>
@@ -270,7 +279,7 @@
                   <th>目差</th>
                 </tr>
               </thead>
-              <tbody id="cand-tbody"></tbody>
+              <tbody id="cand-tbody"><tr><td colspan="7" class="empty-cell">等待分析...</td></tr></tbody>
             </table>
           </div>
         </section>
@@ -329,7 +338,7 @@
             <input id="new-rw" type="number" class="num-input" min="1" max="225" step="1" value="40" />
           </label>
         </div>
-        <div class="preset-row" style="margin-top:10px;">
+        <div class="preset-grid" style="margin-top:10px;">
           <button type="button" class="btn btn-sm btn-modal-preset" data-preset="15,40,40">15×15 · 40v40</button>
           <button type="button" class="btn btn-sm btn-modal-preset" data-preset="15,30,30">15×15 · 30v30</button>
           <button type="button" class="btn btn-sm btn-modal-preset" data-preset="11,25,25">11×11 · 25v25</button>
@@ -377,7 +386,7 @@
                   <th>首选落点</th>
                 </tr>
               </thead>
-              <tbody id="compare-tbody"></tbody>
+              <tbody id="compare-tbody"><tr><td colspan="6" class="empty-cell">点击「开始对比」横向评估全部 10 个模型</td></tr></tbody>
             </table>
           </div>
           <div class="compare-chart-box">
@@ -422,7 +431,7 @@
                 <th>评价</th>
               </tr>
             </thead>
-            <tbody id="review-tbody"></tbody>
+            <tbody id="review-tbody"><tr><td colspan="7" class="empty-cell">点击「开始复盘」逐手检测恶手与胜率曲线</td></tr></tbody>
           </table>
         </div>
       </div>

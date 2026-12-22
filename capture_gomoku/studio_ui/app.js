@@ -400,7 +400,7 @@
     studio.reviewPlies = [];
     studio.reviewNodes = [];
     const rt = $("review-tbody"), rs = $("review-summary"), rst = $("review-status"), rpb = $("review-progress-bar");
-    if (rt) rt.innerHTML = "";
+    if (rt) rt.innerHTML = '<tr><td colspan="7" class="empty-cell">点击「开始复盘」逐手检测恶手与胜率曲线</td></tr>';
     if (rs) rs.innerHTML = "";
     if (rst) rst.textContent = "就绪";
     if (rpb) rpb.style.width = "0%";
@@ -414,7 +414,7 @@
     studio.compareReqId = null;
     studio.compareRows = [];
     const ct = $("compare-tbody"), cst = $("compare-status"), cpb = $("compare-progress-bar");
-    if (ct) ct.innerHTML = "";
+    if (ct) ct.innerHTML = '<tr><td colspan="6" class="empty-cell">点击「开始对比」横向评估全部 10 个模型</td></tr>';
     if (cst) cst.textContent = "等待开始";
     if (cpb) cpb.style.width = "0%";
   }
@@ -956,6 +956,13 @@
       "移除敌方一子 (PHASE_REMOVE)";
     $("phase-hint").textContent = phaseName;
     $("board-pos-tag").textContent = `${st.n}×${st.n} · ${st.init_rb}v${st.init_rw} · 第 ${node.moveNumber} 手`;
+    const liveEl = $("board-live-status");
+    if (liveEl) {
+      const shortTurn = st.done
+        ? (st.winner === BLACK ? "黑胜" : st.winner === WHITE ? "白胜" : "和局")
+        : (st.to_play === BLACK ? "黑行" : "白行") + (st.phase === PHASE_REMOVE ? "·移除" : st.phase === PHASE_CHOOSE_LINE ? "·选线" : st.is_bonus_move ? "·连击" : "");
+      liveEl.textContent = `${shortTurn} · 黑 ${st.reserve_black}(${st.on_board_black}) / 白 ${st.reserve_white}(${st.on_board_white})`;
+    }
     $("eval-engine-tag").textContent = modelShortName($("engine-select").value);
   }
 
@@ -1271,6 +1278,7 @@
       }
     }
     const totalMoves = node.moveNumber;
+    let lastMoveHasLabel = false;
     for (let idx = 0; idx < n * n; idx++) {
       const v = st.board[idx];
       if (v === EMPTY) continue;
@@ -1283,17 +1291,18 @@
           label = String(info.moveNum);
         }
       }
+      if (idx === st.last_place_idx && label) lastMoveHasLabel = true;
       drawStone(x, y, stoneR, v, 1.0, label);
     }
 
-    // Last move marker (only if stone is still on board and not in setup mode)
+    // Last move marker (outer rim ring when move number is shown so digit stays readable)
     if (studio.showLastMove && !studio.setupMode && st.last_place_idx >= 0 && st.last_place_idx < n * n && st.board[st.last_place_idx] !== EMPTY) {
       const lr = Math.floor(st.last_place_idx / n), lc = st.last_place_idx % n;
       const [lx, ly] = boardToPixel(lr, lc, n);
       ctx.beginPath();
-      ctx.arc(lx, ly, stoneR * 0.42, 0, Math.PI * 2);
+      ctx.arc(lx, ly, lastMoveHasLabel ? stoneR * 1.02 : stoneR * 0.42, 0, Math.PI * 2);
       ctx.strokeStyle = "#ef4444";
-      ctx.lineWidth = 2.6;
+      ctx.lineWidth = lastMoveHasLabel ? 2.8 : 2.6;
       ctx.stroke();
     }
 
@@ -1463,12 +1472,12 @@
         ctx.fillStyle = colorSet.text;
         ctx.textAlign = "center";
         ctx.textBaseline = "middle";
-        const fMain = Math.max(9.5, Math.min(12.5, rad * 0.56));
-        const fSub = Math.max(7.5, Math.min(9.5, rad * 0.44));
+        const fMain = Math.max(9.0, Math.min(12.0, rad * 0.54));
+        const fSub = Math.max(7.5, Math.min(9.5, rad * 0.42));
         ctx.font = `bold ${fMain.toFixed(1)}px Segoe UI, sans-serif`;
-        ctx.fillText(wrPct, x, y - rad * 0.32);
+        ctx.fillText(wrPct, x, y - rad * 0.22);
         ctx.font = `${fSub.toFixed(1)}px Segoe UI, sans-serif`;
-        ctx.fillText(visTxt, x, y + rad * 0.42);
+        ctx.fillText(visTxt, x, y + rad * 0.34);
         ctx.restore();
 
         studio.bubbleHit.push({ idx: c.action, x, y, rad, candidate: c });
@@ -1567,25 +1576,35 @@
     }
   }
 
-  // ==================== Variation Tree Renderer ====================
+  // ==================== Variation Tree Renderer (LizzieYzy horizontal layout) ====================
   function computeTreeLayout() {
     const pos = new Map();
-    let curRow = 0;
-    function walk(node, depth) {
-      pos.set(node.id, { depth, row: curRow });
-      curRow++;
-      for (const ch of node.children) walk(ch, depth + 1);
+    let maxRow = 0;
+    function walk(node, depth, row) {
+      pos.set(node.id, { depth, row });
+      if (row > maxRow) maxRow = row;
+      if (node.children.length > 0) {
+        // Main continuation (children[0]) stays on the same horizontal row
+        walk(node.children[0], depth + 1, row);
+        for (let i = 1; i < node.children.length; i++) {
+          maxRow++;
+          walk(node.children[i], depth + 1, maxRow);
+        }
+      }
     }
-    if (studio.nodes.length > 0) walk(studio.nodes[0], 0);
-    return pos;
+    if (studio.nodes.length > 0) walk(studio.nodes[0], 0, 0);
+    return { pos, rows: maxRow + 1 };
   }
 
   function drawTree() {
-    const pos = computeTreeLayout();
+    const { pos, rows } = computeTreeLayout();
     const maxDepth = Math.max(1, ...[...pos.values()].map(p => p.depth));
-    const stepX = 24, stepY = 22;
-    const W = Math.max(390, 36 + (maxDepth + 1) * stepX);
-    const H = Math.max(130, 24 + studio.nodes.length * stepY);
+    const stepX = 24, stepY = 24;
+    const wrap = treeCanvas.parentElement;
+    const minW = wrap && wrap.clientWidth > 20 ? wrap.clientWidth - 2 : 300;
+    const minH = wrap && wrap.clientHeight > 20 ? wrap.clientHeight - 2 : 110;
+    const W = Math.max(minW, 38 + (maxDepth + 1) * stepX);
+    const H = Math.max(minH, 32 + rows * stepY);
     treeCanvas.width = W;
     treeCanvas.height = H;
     tctx.clearRect(0, 0, W, H);
@@ -1594,33 +1613,38 @@
 
     $("tree-count-tag").textContent = `${studio.nodes.length} 节点`;
 
-    // Edges
+    // Elbow / horizontal edges
     tctx.strokeStyle = "#475569";
-    tctx.lineWidth = 1.2;
+    tctx.lineWidth = 1.4;
     for (const nd of studio.nodes) {
       const p = pos.get(nd.id);
-      const x = 20 + p.depth * stepX, y = 16 + p.row * stepY;
+      const x = 18 + p.depth * stepX, y = 20 + p.row * stepY;
       for (const ch of nd.children) {
         const cp = pos.get(ch.id);
-        const cx = 20 + cp.depth * stepX, cy = 16 + cp.row * stepY;
+        const cx = 18 + cp.depth * stepX, cy = 20 + cp.row * stepY;
         tctx.beginPath();
         tctx.moveTo(x, y);
+        if (cy !== y) {
+          tctx.lineTo(x, cy);
+        }
         tctx.lineTo(cx, cy);
         tctx.stroke();
       }
     }
 
     // Nodes
+    let curPos = null;
     for (const nd of studio.nodes) {
       const p = pos.get(nd.id);
-      const x = 20 + p.depth * stepX, y = 16 + p.row * stepY;
+      const x = 18 + p.depth * stepX, y = 20 + p.row * stepY;
       const isCur = nd === studio.currentNode;
+      if (isCur) curPos = { x, y };
       const isRoot = nd.id === 0;
       const mover = nd.parent ? nd.parent.state.to_play : BLACK;
       const isReviewNode = nd.id > 0 && studio.reviewNodes[nd.moveNumber] === nd;
       const rp = isReviewNode ? studio.reviewPlies[nd.moveNumber - 1] : null;
       tctx.beginPath();
-      tctx.arc(x, y, isCur ? 7.5 : 5.5, 0, Math.PI * 2);
+      tctx.arc(x, y, isCur ? 8 : 6, 0, Math.PI * 2);
       if (isRoot) tctx.fillStyle = "#64748b";
       else tctx.fillStyle = mover === BLACK ? "#1e293b" : "#f8fafc";
       tctx.fill();
@@ -1630,10 +1654,20 @@
 
       if (rp && rp.blunder_level && rp.blunder_level !== "none") {
         tctx.beginPath();
-        tctx.arc(x, y, 9.5, 0, Math.PI * 2);
+        tctx.arc(x, y, 10, 0, Math.PI * 2);
         tctx.strokeStyle = rp.blunder_level === "blunder" ? "#ef4444" : rp.blunder_level === "mistake" ? "#f97316" : "#fbbf24";
         tctx.lineWidth = 2;
         tctx.stroke();
+      }
+    }
+    if (curPos && wrap) {
+      const left = curPos.x - wrap.clientWidth * 0.6;
+      const top = curPos.y - wrap.clientHeight * 0.5;
+      if (curPos.x > wrap.scrollLeft + wrap.clientWidth - 20 || curPos.x < wrap.scrollLeft + 20) {
+        wrap.scrollLeft = Math.max(0, left);
+      }
+      if (curPos.y > wrap.scrollTop + wrap.clientHeight - 20 || curPos.y < wrap.scrollTop + 20) {
+        wrap.scrollTop = Math.max(0, top);
       }
     }
   }
@@ -2261,11 +2295,11 @@
       const rect = treeCanvas.getBoundingClientRect();
       const x = (ev.clientX - rect.left) * (treeCanvas.width / rect.width);
       const y = (ev.clientY - rect.top) * (treeCanvas.height / rect.height);
-      const pos = computeTreeLayout();
+      const { pos } = computeTreeLayout();
       let best = null, bestD = 16;
       for (const nd of studio.nodes) {
         const p = pos.get(nd.id);
-        const nx = 20 + p.depth * 24, ny = 16 + p.row * 22;
+        const nx = 18 + p.depth * 24, ny = 20 + p.row * 24;
         const d = Math.hypot(x - nx, y - ny);
         if (d < bestD) { bestD = d; best = nd; }
       }
@@ -2609,15 +2643,15 @@
       if (bs) bs.value = "64";
       const ws = $("white-sims");
       if (ws) ws.value = "64";
-      const topStatus = document.querySelector(".top-status");
-      if (topStatus && !document.getElementById("btn-dashboard-link")) {
+      const pillsBox = document.querySelector(".topbar-pills");
+      if (pillsBox && !document.getElementById("btn-dashboard-link")) {
         const a = document.createElement("a");
         a.id = "btn-dashboard-link";
         a.href = CFG.dashboardUrl;
-        a.className = "btn";
+        a.className = "btn btn-sm";
         a.style.textDecoration = "none";
-        a.textContent = "← 训练看板";
-        topStatus.insertBefore(a, topStatus.firstChild);
+        a.textContent = "← 看板";
+        pillsBox.insertBefore(a, pillsBox.firstChild);
       }
     }
     const resp = await fetch(CFG.modelsUrl);
