@@ -624,17 +624,19 @@ class LiveMCTSEngine:
             og = root.opp_probs.reshape(n, n)
             opp_grid = [[round(float(og[r, c]), 4) for c in range(n)] for r in range(n)]
 
-        # Candidates sorted by visits desc, prior desc
-        children = sorted(root.children, key=lambda ch: (ch.visits, ch.prior), reverse=True)
+        # Only expose visited (visits > 0) candidates once search has started;
+        # when root_visits == 0 (e.g. pure-policy num_sims=1), keep prior-ranked moves
+        pool = [ch for ch in root.children if ch.visits > 0] if root_visits > 0 else root.children
+        children = sorted(pool, key=lambda ch: (ch.visits, ch.prior), reverse=True)
         candidates: List[Dict[str, Any]] = []
         for ch in children[:top_k]:
             vc = ch.visits
             # ch.value_sum is accumulated in parent (st.to_play) perspective during backprop
-            mover_val = (ch.value_sum / vc) if vc > 0 else (2.0 * ch.raw_win_cur - 1.0)
+            mover_val = (ch.value_sum / vc) if vc > 0 else (2.0 * root.raw_win_cur - 1.0)
             mover_winrate = 0.5 * (mover_val + 1.0)
             # Black perspective winrate: if st.to_play == BLACK, mover == Black; else mover == White
             winrate_black = mover_winrate if st.to_play == BLACK else (1.0 - mover_winrate)
-            winrate_loss = max(0.0, root_q_cur - mover_val) * 0.5
+            winrate_loss = max(0.0, root_q_cur - mover_val) * 0.5 if vc > 0 else 0.0
             prior = ch.prior
             # LCBlend: 0.5*prior + 0.5*visit_share
             visit_share = (vc / max(1, root_visits)) if vc > 0 else 0.0

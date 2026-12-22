@@ -1191,9 +1191,10 @@
       $("eval-speed-pill").textContent = `${snap.evals_per_sec} evals/s`;
     }
 
-    // Candidate table
+    // Candidate table (never display unvisited 0-visit nodes once MCTS has started)
     const tbody = $("cand-tbody");
-    const cands = snap.candidates || [];
+    const rawCands = snap.candidates || [];
+    const cands = visits > 0 ? rawCands.filter(c => (c.visits || 0) > 0) : rawCands;
     if (!cands.length) {
       tbody.innerHTML = `<tr><td colspan="7" class="empty-cell">思考中...</td></tr>`;
       return;
@@ -1201,18 +1202,21 @@
     tbody.innerHTML = "";
     cands.slice(0, 12).forEach((c, i) => {
       const isBest = i === 0;
-      const col = lizzieColor(c.winrate_loss, isBest);
+      const hasVisits = (c.visits || 0) > 0;
+      const col = lizzieColor(hasVisits ? c.winrate_loss : 0, isBest);
       const tr = document.createElement("tr");
       tr.className = "cand-row" + (isBest ? " best-row" : "");
       const lossPct = (c.winrate_loss * 100);
-      const wrPct = (c.winrate_black * 100).toFixed(1);
-      const diffStr = `${c.score_diff_black >= 0 ? "+" : ""}${c.score_diff_black.toFixed(1)}`;
+      const wrTxt = hasVisits ? `<b>${(c.winrate_black * 100).toFixed(1)}%</b>` : `<span style="color:#8fa3bf">--</span>`;
+      const lossTxt = hasVisits ? `${lossPct < 0.05 ? "0.0%" : "-" + lossPct.toFixed(1) + "%"}` : "--";
+      const lossCol = !hasVisits ? "#8fa3bf" : (lossPct > 5 ? "#f87171" : lossPct > 1.5 ? "#fbbf24" : "#34d399");
+      const diffStr = hasVisits ? `${c.score_diff_black >= 0 ? "+" : ""}${c.score_diff_black.toFixed(1)}` : "--";
       tr.innerHTML = `
         <td>${i + 1}</td>
         <td><span class="cand-badge" style="background:${col.fill};color:${col.text}">${c.label}</span></td>
-        <td><b>${wrPct}%</b></td>
-        <td style="color:${lossPct > 5 ? "#f87171" : lossPct > 1.5 ? "#fbbf24" : "#34d399"}">${lossPct < 0.05 ? "0.0%" : "-" + lossPct.toFixed(1) + "%"}</td>
-        <td>${c.visits}</td>
+        <td>${wrTxt}</td>
+        <td style="color:${lossCol}">${lossTxt}</td>
+        <td>${hasVisits ? c.visits : "先验"}</td>
         <td>${(c.prior * 100).toFixed(1)}%</td>
         <td>${diffStr}</td>
       `;
@@ -1522,7 +1526,7 @@
         ctx.fillStyle = "#fff";
         ctx.font = `bold ${compact ? 11 : 10.5}px Segoe UI`;
         ctx.textAlign = "center"; ctx.textBaseline = "middle";
-        const badgeTxt = item.cand ? `${(item.cand.winrate_black * 100).toFixed(0)}%` : `#${i + 1}`;
+        const badgeTxt = (item.cand && item.cand.visits > 0) ? `${(item.cand.winrate_black * 100).toFixed(0)}%` : `#${i + 1}`;
         ctx.fillText(badgeTxt, mx, my);
         ctx.restore();
         studio.lineHit.push({ action: item.action, coords, mx, my, rad: badgeR, candidate: item.cand });
@@ -1603,10 +1607,10 @@
       }
     }
 
-    // Candidate Bubbles (LizzieYzy style)
+    // Candidate Bubbles (LizzieYzy style — skip unvisited 0-visit nodes so no fake 50.0/0 bubbles appear)
     studio.bubbleHit = [];
     if (studio.showCandidates && snap && snap.candidates && !st.done && !studio.setupMode && st.phase !== PHASE_CHOOSE_LINE) {
-      const shown = snap.candidates.slice(0, 10);
+      const shown = snap.candidates.filter(c => (c.visits || 0) > 0).slice(0, 10);
       shown.forEach((c, i) => {
         if (c.action < 0 || c.action >= n * n) return;
         if (st.phase === PHASE_REMOVE && st.board[c.action] !== -st.to_play) return;
