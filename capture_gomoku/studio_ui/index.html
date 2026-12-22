@@ -127,6 +127,14 @@
               <option value="999999">无限</option>
             </select>
           </div>
+          <div class="sub-row">
+            <label class="field-label">推理后端</label>
+            <select id="engine-backend" class="sel sel-sm">
+              <option value="auto" selected>自动 (WebGPU 优先)</option>
+              <option value="wasm">强制 WASM (CPU 校验)</option>
+              <option value="webgpu">WebGPU</option>
+            </select>
+          </div>
           <div class="btn-row">
             <button id="btn-ponder-toggle" class="btn btn-sm btn-accent">思考中 (Space 暂停)</button>
           </div>

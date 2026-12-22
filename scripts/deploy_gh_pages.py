@@ -15,11 +15,30 @@ UI_DIR = ROOT_DIR / "capture_gomoku" / "studio_ui"
 ONNX_DIR = ROOT_DIR / "models_onnx"
 
 
+def _asset_version() -> str:
+    try:
+        res = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            cwd=str(ROOT_DIR),
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        ver = res.stdout.strip()
+        if ver:
+            return ver
+    except Exception:
+        pass
+    import time
+    return str(int(time.time()))
+
+
 def build_studio_index(src_html: Path, dst_html: Path) -> None:
+    ver = _asset_version()
     html = src_html.read_text(encoding="utf-8")
-    html = html.replace('href="/static/style.css"', 'href="./style.css"')
+    html = html.replace('href="/static/style.css"', f'href="./style.css?v={ver}"')
     html = html.replace('<script src="/static/app.js"></script>',
-                        '<script>window.STUDIO_CONFIG = { mode: "static", modelsUrl: "./models/manifest.json", replaysUrl: "../data/games.json", modelsBase: "./models/", dashboardUrl: "../", workerUrl: "./engine_worker.js" };</script>\n  <script src="./app.js"></script>')
+                        f'<script>window.STUDIO_CONFIG = {{ mode: "static", build: "{ver}", modelsUrl: "./models/manifest.json", replaysUrl: "../data/games.json", modelsBase: "./models/", dashboardUrl: "../", workerUrl: "./engine_worker.js?v={ver}" }};</script>\n  <script src="./app.js?v={ver}"></script>')
     dst_html.write_text(html, encoding="utf-8")
 
 

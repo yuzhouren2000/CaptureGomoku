@@ -466,7 +466,12 @@ class LiveMCTSEngine:
         root = _Node(None, -1, state.to_play, 1.0, state.clone())
         self.root = root
         if not state.done:
-            self._evaluate_nodes([root])
+            try:
+                self._evaluate_nodes([root])
+            except Exception:
+                self.model_id = None
+                self.root = None
+                raise
 
     def _select_leaf(self, c_puct: float = 1.5, fpu_reduction: float = 0.25) -> List[_Node]:
         assert self.root is not None
