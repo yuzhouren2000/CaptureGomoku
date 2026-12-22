@@ -813,6 +813,8 @@ class LiveMCTSEngine:
             self.model_id = None
             self.set_position(state, mid)
             while self.root is not None and not self.root.state.done and self.root.visits < int(sims_per_model):
+                if cancel_flag is not None and cancel_flag.is_set():
+                    break
                 self.step_batch(batch_size=self.batch_size)
             snap = self.snapshot(top_k=3, include_heatmaps=False)
             top1 = snap["candidates"][0] if snap["candidates"] else None
@@ -915,16 +917,11 @@ class LiveMCTSEngine:
             if prev_mover_wr is not None and prev_mover is not None:
                 cur_mover_wr = win_black if prev_mover == BLACK else (1.0 - win_black)
                 drop = max(0.0, prev_mover_wr - cur_mover_wr)
-                entry["winrate_drop"] = round(float(drop), 4)
-                if drop >= 0.12:
-                    entry["blunder_level"] = "blunder"
-                elif drop >= 0.05:
-                    entry["blunder_level"] = "mistake"
-                elif drop >= 0.025:
-                    entry["blunder_level"] = "inaccuracy"
+                drop_r = round(float(drop), 4)
+                lvl = "blunder" if drop >= 0.12 else ("mistake" if drop >= 0.05 else ("inaccuracy" if drop >= 0.025 else "none"))
                 if ply - 1 >= 0 and plies:
-                    plies[ply - 1]["winrate_drop"] = round(float(drop), 4)
-                    plies[ply - 1]["blunder_level"] = entry["blunder_level"]
+                    plies[ply - 1]["winrate_drop"] = drop_r
+                    plies[ply - 1]["blunder_level"] = lvl
             plies.append(entry)
             prev_mover_wr = win_black if mover == BLACK else (1.0 - win_black)
             prev_mover = mover
