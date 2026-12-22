@@ -103,19 +103,24 @@
     }
 
     static fromDict(d) {
-      const s = new GameState(
-        d.n !== undefined ? Number(d.n) : 15,
-        d.init_rb !== undefined ? Number(d.init_rb) : 40,
-        d.init_rw !== undefined ? Number(d.init_rw) : (d.init_rb !== undefined ? Number(d.init_rb) : 40)
-      );
+      const n = Math.max(5, Math.min(19, Math.round(Number(d.n !== undefined ? d.n : 15))));
+      const rb = Math.max(1, Math.min(225, Math.round(Number(d.init_rb !== undefined ? d.init_rb : 40))));
+      const rw = Math.max(1, Math.min(225, Math.round(Number(d.init_rw !== undefined ? d.init_rw : rb))));
+      const s = new GameState(n, rb, rw);
       s.board = Array.from(d.board, x => Number(x));
+      if (s.board.length !== n * n) {
+        throw new Error(`Invalid board length ${s.board.length} for size ${n}`);
+      }
       s.to_play = d.to_play !== undefined ? Number(d.to_play) : BLACK;
       s.phase = d.phase !== undefined ? Number(d.phase) : PHASE_PLACE;
       s.reserve_black = d.reserve_black !== undefined ? Number(d.reserve_black) : s.init_rb;
       s.reserve_white = d.reserve_white !== undefined ? Number(d.reserve_white) : s.init_rw;
-      s.on_board_black = d.on_board_black !== undefined ? Number(d.on_board_black) : 0;
-      s.on_board_white = d.on_board_white !== undefined ? Number(d.on_board_white) : 0;
-      s.empty_count = d.empty_count !== undefined ? Number(d.empty_count) : s.board.filter(v => v === EMPTY).length;
+      s.on_board_black = d.on_board_black !== undefined && d.on_board_black !== null
+        ? Number(d.on_board_black) : s.board.filter(v => v === BLACK).length;
+      s.on_board_white = d.on_board_white !== undefined && d.on_board_white !== null
+        ? Number(d.on_board_white) : s.board.filter(v => v === WHITE).length;
+      s.empty_count = d.empty_count !== undefined && d.empty_count !== null
+        ? Number(d.empty_count) : s.board.filter(v => v === EMPTY).length;
       s.last_place_idx = d.last_place_idx !== undefined ? Number(d.last_place_idx) : -1;
       s.candidate_lines_mask = d.candidate_lines_mask !== undefined ? Number(d.candidate_lines_mask) : 0;
       s.is_bonus_move = Boolean(d.is_bonus_move);
@@ -682,10 +687,12 @@
   }
 
   function statesEqual(a, b) {
-    if (a.n !== b.n || a.to_play !== b.to_play || a.phase !== b.phase) return false;
+    if (a.n !== b.n || a.init_rb !== b.init_rb || a.init_rw !== b.init_rw) return false;
+    if (a.to_play !== b.to_play || a.phase !== b.phase) return false;
     if (a.reserve_black !== b.reserve_black || a.reserve_white !== b.reserve_white) return false;
     if (a.last_place_idx !== b.last_place_idx || a.candidate_lines_mask !== b.candidate_lines_mask) return false;
-    if (a.done !== b.done) return false;
+    if (a.is_bonus_move !== b.is_bonus_move || a.chain_length !== b.chain_length) return false;
+    if (a.done !== b.done || a.winner !== b.winner) return false;
     if (a.board.length !== b.board.length) return false;
     for (let i = 0; i < a.board.length; i++) {
       if (a.board[i] !== b.board[i]) return false;
@@ -1018,12 +1025,24 @@
       const elapsed = Math.max(1e-3, (Date.now() - this._eval_start_time) / 1000.0);
       const evalsPerSec = this._eval_count > 0 ? Math.round((this._eval_count / elapsed) * 10) / 10 : 0.0;
 
-      const rootWinBlack = st.to_play === BLACK ? root.raw_win_cur : 1.0 - root.raw_win_cur;
-      const rootDiffBlack = root.pred_diff_cur * st.to_play;
-      const rootVal = root.visits > 0 ? (root.value_sum / root.visits) : (2.0 * root.raw_win_cur - 1.0);
-      const rootValBlack = st.to_play === BLACK ? rootVal : -rootVal;
+      let rootWinBlack;
+      let rootDiffBlack;
+      let rootValBlack;
+      let rootQCur;
+      if (st.done) {
+        const termWb = st.winner === BLACK ? 1.0 : (st.winner === WHITE ? 0.0 : 0.5);
+        rootWinBlack = termWb;
+        rootValBlack = 2.0 * termWb - 1.0;
+        rootDiffBlack = st.reserve_black - st.reserve_white;
+        rootQCur = st.winner === EMPTY ? 0.0 : (st.winner === st.to_play ? 1.0 : -1.0);
+      } else {
+        rootWinBlack = st.to_play === BLACK ? root.raw_win_cur : 1.0 - root.raw_win_cur;
+        rootDiffBlack = root.pred_diff_cur * st.to_play;
+        const rootVal = root.visits > 0 ? (root.value_sum / root.visits) : (2.0 * root.raw_win_cur - 1.0);
+        rootValBlack = st.to_play === BLACK ? rootVal : -rootVal;
+        rootQCur = rootVal;
+      }
       const rootVisits = root.visits;
-      const rootQCur = rootVal;
 
       let rawPolicyGrid = null;
       let rawLinePolicy = null;
@@ -1299,11 +1318,12 @@
         if (!st.done) {
           this.model_id = null;
           await this.setPosition(st, modelId);
-          while (this.root && this.root.visits < simsPerMove) {
+          while (this.root && !this.root.state.done && this.root.visits < simsPerMove) {
             if (isCancelled && isCancelled()) break;
             await this.stepBatch(this.batch_size);
             await yieldTick();
           }
+          if (isCancelled && isCancelled()) break;
           const snap = this.snapshot(3, 10, false);
           winBlack = snap.mcts_win_black;
           rawWinBlack = snap.raw_win_black;
@@ -1317,6 +1337,9 @@
           }));
           bestCand = snap.candidates[0] || null;
         } else {
+          const termWb = st.winner === BLACK ? 1.0 : (st.winner === WHITE ? 0.0 : 0.5);
+          winBlack = termWb;
+          rawWinBlack = termWb;
           predDiffBlack = st.reserve_black - st.reserve_white;
         }
 
@@ -1357,7 +1380,11 @@
 
         if (onProgress) onProgress(ply + 1, total, entry);
         if (ply < moves.length && !st.done) {
-          st.step(moves[ply]);
+          try {
+            st.step(moves[ply]);
+          } catch (e) {
+            break;
+          }
         }
       }
       return plies;
@@ -1691,7 +1718,17 @@
     let ponderRunning = false;
     let ponderMaxVisits = 2000;
     let ponderToken = 0;
-    let jobToken = 0;
+    let ponderId = null;
+    let activePonderPromise = null;
+    let batchToken = 0;
+    let aiToken = 0;
+    let engineOpChain = Promise.resolve();
+
+    function enqueueEngineOp(fn) {
+      const next = engineOpChain.then(fn, fn);
+      engineOpChain = next.then(() => {}, () => {});
+      return next;
+    }
 
     function getBatchSize() {
       return registry.currentBackend === "webgpu" ? 8 : 3;
@@ -1700,9 +1737,14 @@
     async function stopPonder() {
       ponderRunning = false;
       ponderToken += 1;
+      if (activePonderPromise) {
+        try {
+          await activePonderPromise;
+        } catch (_) {}
+      }
     }
 
-    async function runPonderLoop(token) {
+    async function runPonderLoop(token, myPonderId) {
       try {
         while (ponderRunning && token === ponderToken) {
           const root = engine.root;
@@ -1710,6 +1752,7 @@
           if (root.visits >= ponderMaxVisits) {
             const snap = engine.snapshot(15);
             snap.type = "ponder_update";
+            snap.ponder_id = myPonderId;
             snap.max_visits = ponderMaxVisits;
             post(snap);
             break;
@@ -1721,19 +1764,23 @@
             lastSendTs = now;
             const snap = engine.snapshot(15);
             snap.type = "ponder_update";
+            snap.ponder_id = myPonderId;
             snap.max_visits = ponderMaxVisits;
             post(snap);
           }
           await yieldTick();
         }
-        if (token === ponderToken && engine.root && engine.root.state) {
+        if (ponderRunning && token === ponderToken && engine.root && engine.root.state) {
           const snap = engine.snapshot(15);
           snap.type = "ponder_update";
+          snap.ponder_id = myPonderId;
           snap.max_visits = ponderMaxVisits;
           post(snap);
         }
       } catch (err) {
-        post({ type: "error", message: `ponder error: ${err && err.message ? err.message : String(err)}` });
+        if (token === ponderToken) {
+          post({ type: "error", message: `ponder error: ${err && err.message ? err.message : String(err)}` });
+        }
       }
     }
 
@@ -1759,7 +1806,12 @@
       }
 
       if (mtype === "cancel_job") {
-        jobToken += 1;
+        batchToken += 1;
+        return;
+      }
+
+      if (mtype === "cancel_ai") {
+        aiToken += 1;
         return;
       }
 
@@ -1769,111 +1821,119 @@
       }
 
       if (mtype === "ponder_start") {
+        const myPonderId = data.ponder_id !== undefined ? data.ponder_id : null;
+        await stopPonder();
         const token = ++ponderToken;
-        ponderRunning = false;
-        try {
-          const st = GameState.fromDict(data.state);
-          const modelId = String(data.model_id || "lv10");
-          ponderMaxVisits = Number(data.max_visits || 2000);
-          const suw = Number(data.score_utility_weight !== undefined ? data.score_utility_weight : 0.15);
-          if (token !== ponderToken) return;
-          await engine.setPosition(st, modelId, suw);
-          if (token !== ponderToken) return;
-          const initSnap = engine.snapshot(15);
-          initSnap.type = "ponder_update";
-          initSnap.max_visits = ponderMaxVisits;
-          post(initSnap);
-          if (!st.done && ponderMaxVisits > 1) {
-            ponderRunning = true;
-            lastSendTs = 0;
-            runPonderLoop(token);
+        ponderId = myPonderId;
+        enqueueEngineOp(async () => {
+          try {
+            if (token !== ponderToken) return;
+            const st = GameState.fromDict(data.state);
+            const modelId = String(data.model_id || "lv10");
+            ponderMaxVisits = Math.max(1, Number(data.max_visits || 2000));
+            const suw = Number(data.score_utility_weight !== undefined ? data.score_utility_weight : 0.15);
+            await engine.setPosition(st, modelId, suw);
+            if (token !== ponderToken) return;
+            const initSnap = engine.snapshot(15);
+            initSnap.type = "ponder_update";
+            initSnap.ponder_id = myPonderId;
+            initSnap.max_visits = ponderMaxVisits;
+            post(initSnap);
+            if (!st.done && ponderMaxVisits > 1 && token === ponderToken) {
+              ponderRunning = true;
+              lastSendTs = 0;
+              const p = runPonderLoop(token, myPonderId);
+              activePonderPromise = p;
+              await p;
+              if (activePonderPromise === p) activePonderPromise = null;
+            }
+          } catch (err) {
+            if (token === ponderToken) {
+              post({ type: "error", message: `ponder_start error: ${err && err.message ? err.message : String(err)}` });
+            }
           }
-        } catch (err) {
-          post({ type: "error", message: `ponder_start error: ${err && err.message ? err.message : String(err)}` });
-        }
+        });
         return;
       }
 
       if (mtype === "ai_move") {
         const reqId = data.req_id;
         const modelId = String(data.model_id || "lv10");
-        const numSims = Number(data.num_sims || 128);
+        const numSims = Math.max(1, Number(data.num_sims || 128));
         const temp = Number(data.temperature || 0.0);
         const suw = Number(data.score_utility_weight !== undefined ? data.score_utility_weight : 0.15);
         const seed = Number(data.seed || 42);
-        try {
-          const st = GameState.fromDict(data.state);
-          const reusable =
-            engine.model_id === modelId &&
-            engine.root !== null &&
-            engine.root.state !== null &&
-            statesEqual(engine.root.state, st) &&
-            engine.root.visits >= Math.max(1, numSims - 8);
-          if (!reusable) {
-            await stopPonder();
-          } else {
-            await stopPonder();
+        const myAi = ++aiToken;
+        await stopPonder();
+        enqueueEngineOp(async () => {
+          try {
+            if (aiToken !== myAi) return;
+            const st = GameState.fromDict(data.state);
+            const res = await engine.chooseMove(st, modelId, numSims, temp, suw, seed, () => aiToken !== myAi);
+            if (aiToken !== myAi) return;
+            post({ type: "ai_move_result", req_id: reqId, result: res });
+          } catch (err) {
+            post({ type: "ai_move_result", req_id: reqId, result: { error: String(err && err.message ? err.message : err) } });
           }
-          const myJob = jobToken;
-          const res = await engine.chooseMove(st, modelId, numSims, temp, suw, seed, () => jobToken !== myJob);
-          post({ type: "ai_move_result", req_id: reqId, result: res });
-        } catch (err) {
-          post({ type: "ai_move_result", req_id: reqId, result: { error: String(err && err.message ? err.message : err) } });
-        }
+        });
         return;
       }
 
       if (mtype === "compare_models") {
         const reqId = data.req_id;
-        const simsPerModel = Number(data.sims_per_model || 16);
-        try {
-          const st = GameState.fromDict(data.state);
-          await stopPonder();
-          const myJob = ++jobToken;
-          const rows = await engine.compareAllModels(
-            st,
-            simsPerModel,
-            (done, total, row) => {
-              post({ type: "compare_progress", req_id: reqId, done, total, row });
-            },
-            () => jobToken !== myJob
-          );
-          post({ type: "compare_done", req_id: reqId, rows });
-        } catch (err) {
-          post({ type: "error", message: `compare_models error: ${err && err.message ? err.message : String(err)}` });
-          post({ type: "compare_done", req_id: reqId, rows: [] });
-        }
+        const simsPerModel = Math.max(1, Number(data.sims_per_model || 16));
+        const myBatch = ++batchToken;
+        await stopPonder();
+        enqueueEngineOp(async () => {
+          try {
+            const st = GameState.fromDict(data.state);
+            const rows = await engine.compareAllModels(
+              st,
+              simsPerModel,
+              (done, total, row) => {
+                post({ type: "compare_progress", req_id: reqId, done, total, row });
+              },
+              () => batchToken !== myBatch
+            );
+            post({ type: "compare_done", req_id: reqId, rows, cancelled: batchToken !== myBatch });
+          } catch (err) {
+            post({ type: "error", message: `compare_models error: ${err && err.message ? err.message : String(err)}` });
+            post({ type: "compare_done", req_id: reqId, rows: [], cancelled: true });
+          }
+        });
         return;
       }
 
       if (mtype === "analyze_game") {
         const reqId = data.req_id;
         const modelId = String(data.model_id || "lv10");
-        const n = Number(data.n || 15);
-        const rb = Number(data.rb || 40);
-        const rw = Number(data.rw || 40);
+        const n = Math.max(5, Math.min(19, Math.round(Number(data.n || 15))));
+        const rb = Math.max(1, Math.min(225, Math.round(Number(data.rb || 40))));
+        const rw = Math.max(1, Math.min(225, Math.round(Number(data.rw || 40))));
         const moves = Array.from(data.moves || [], Number);
-        const simsPerMove = Number(data.sims_per_move || 64);
-        try {
-          await stopPonder();
-          const myJob = ++jobToken;
-          const plies = await engine.analyzeFullGame(
-            modelId,
-            n,
-            rb,
-            rw,
-            moves,
-            simsPerMove,
-            (done, total, entry) => {
-              post({ type: "analyze_game_progress", req_id: reqId, done, total, entry });
-            },
-            () => jobToken !== myJob
-          );
-          post({ type: "analyze_game_done", req_id: reqId, plies });
-        } catch (err) {
-          post({ type: "error", message: `analyze_game error: ${err && err.message ? err.message : String(err)}` });
-          post({ type: "analyze_game_done", req_id: reqId, plies: [] });
-        }
+        const simsPerMove = Math.max(1, Number(data.sims_per_move || 64));
+        const myBatch = ++batchToken;
+        await stopPonder();
+        enqueueEngineOp(async () => {
+          try {
+            const plies = await engine.analyzeFullGame(
+              modelId,
+              n,
+              rb,
+              rw,
+              moves,
+              simsPerMove,
+              (done, total, entry) => {
+                post({ type: "analyze_game_progress", req_id: reqId, done, total, entry });
+              },
+              () => batchToken !== myBatch
+            );
+            post({ type: "analyze_game_done", req_id: reqId, plies, cancelled: batchToken !== myBatch });
+          } catch (err) {
+            post({ type: "error", message: `analyze_game error: ${err && err.message ? err.message : String(err)}` });
+            post({ type: "analyze_game_done", req_id: reqId, plies: [], cancelled: true });
+          }
+        });
         return;
       }
     };
