@@ -1372,13 +1372,11 @@
         if (prevMoverWr !== null && prevMover !== null) {
           const curMoverWr = prevMover === BLACK ? winBlack : (1.0 - winBlack);
           const drop = Math.max(0.0, prevMoverWr - curMoverWr);
-          entry.winrate_drop = Math.round(drop * 10000) / 10000;
-          if (drop >= 0.12) entry.blunder_level = "blunder";
-          else if (drop >= 0.05) entry.blunder_level = "mistake";
-          else if (drop >= 0.025) entry.blunder_level = "inaccuracy";
+          const dropRounded = Math.round(drop * 10000) / 10000;
+          const level = drop >= 0.12 ? "blunder" : (drop >= 0.05 ? "mistake" : (drop >= 0.025 ? "inaccuracy" : "none"));
           if (ply - 1 >= 0 && plies.length > 0) {
-            plies[ply - 1].winrate_drop = entry.winrate_drop;
-            plies[ply - 1].blunder_level = entry.blunder_level;
+            plies[ply - 1].winrate_drop = dropRounded;
+            plies[ply - 1].blunder_level = level;
           }
         }
         plies.push(entry);
@@ -1463,6 +1461,10 @@
       }
       if (this.preferredBackend === "wasm") {
         this.webgpuDisabled = true;
+        this.webgpuVerified = false;
+        this.webgpuBatchSize = 8;
+        this.webgpuFallbackReason = null;
+        this.webgpuSelfTestDiff = null;
         this.currentBackend = "wasm";
       } else {
         this.webgpuDisabled = false;
@@ -1777,7 +1779,7 @@
           this.sessions.delete(oldestKey);
           try {
             if (oldest && oldest.session && typeof oldest.session.release === "function") {
-              await oldest.session.release();
+              await this._serialized(() => oldest.session.release());
             }
           } catch (e) {
             // ignore
@@ -1920,7 +1922,6 @@
     let ponderMaxVisits = 2000;
     let ponderToken = 0;
     let ponderId = null;
-    let activePonderPromise = null;
     let batchToken = 0;
     let aiToken = 0;
     let engineOpChain = Promise.resolve();
@@ -1935,14 +1936,9 @@
       return registry.currentBackend === "webgpu" ? (registry.webgpuBatchSize || 8) : 3;
     }
 
-    async function stopPonder() {
+    function stopPonder() {
       ponderRunning = false;
       ponderToken += 1;
-      if (activePonderPromise) {
-        try {
-          await activePonderPromise;
-        } catch (_) {}
-      }
     }
 
     async function runPonderLoop(token, myPonderId) {
@@ -1980,30 +1976,38 @@
         }
       } catch (err) {
         if (token === ponderToken) {
-          post({ type: "error", message: `ponder error: ${err && err.message ? err.message : String(err)}` });
+          post({ type: "error", scope: "ponder", message: `ponder error: ${err && err.message ? err.message : String(err)}` });
+        }
+      } finally {
+        if (token === ponderToken) {
+          ponderRunning = false;
         }
       }
     }
 
     let lastSendTs = 0;
 
-    globalScope.onmessage = async (ev) => {
+    globalScope.onmessage = (ev) => {
       const data = ev.data || {};
       const mtype = data.type;
 
       if (mtype === "init") {
-        try {
-          await registry.init(data.models || [], data.modelsBase || "./models/", data.preferredBackend || "auto");
-          post({ type: "engine_ready", backend: registry.currentBackend, adapter_info: registry.adapterInfo });
-        } catch (err) {
-          post({ type: "error", message: `init error: ${err && err.message ? err.message : String(err)}` });
-        }
+        enqueueEngineOp(async () => {
+          try {
+            await registry.init(data.models || [], data.modelsBase || "./models/", data.preferredBackend || "auto");
+            post({ type: "engine_ready", backend: registry.currentBackend, adapter_info: registry.adapterInfo });
+          } catch (err) {
+            post({ type: "error", scope: "init", message: `init error: ${err && err.message ? err.message : String(err)}` });
+          }
+        });
         return;
       }
 
       if (mtype === "set_backend") {
         const pref = String(data.backend || "auto");
-        await stopPonder();
+        stopPonder();
+        batchToken += 1;
+        aiToken += 1;
         enqueueEngineOp(async () => {
           try {
             engine.model_id = null;
@@ -2011,7 +2015,7 @@
             await registry.setPreferredBackend(pref);
             post({ type: "engine_ready", backend: registry.currentBackend, adapter_info: registry.adapterInfo });
           } catch (err) {
-            post({ type: "error", message: `set_backend error: ${err && err.message ? err.message : String(err)}` });
+            post({ type: "error", scope: "set_backend", message: `set_backend error: ${err && err.message ? err.message : String(err)}` });
           }
         });
         return;
@@ -2033,13 +2037,13 @@
       }
 
       if (mtype === "ponder_stop") {
-        await stopPonder();
+        stopPonder();
         return;
       }
 
       if (mtype === "ponder_start") {
         const myPonderId = data.ponder_id !== undefined ? data.ponder_id : null;
-        await stopPonder();
+        stopPonder();
         const token = ++ponderToken;
         ponderId = myPonderId;
         enqueueEngineOp(async () => {
@@ -2059,14 +2063,11 @@
             if (!st.done && ponderMaxVisits > 1 && token === ponderToken) {
               ponderRunning = true;
               lastSendTs = 0;
-              const p = runPonderLoop(token, myPonderId);
-              activePonderPromise = p;
-              await p;
-              if (activePonderPromise === p) activePonderPromise = null;
+              await runPonderLoop(token, myPonderId);
             }
           } catch (err) {
             if (token === ponderToken) {
-              post({ type: "error", message: `ponder_start error: ${err && err.message ? err.message : String(err)}` });
+              post({ type: "error", scope: "ponder", message: `ponder_start error: ${err && err.message ? err.message : String(err)}` });
             }
           }
         });
@@ -2081,7 +2082,7 @@
         const suw = Number(data.score_utility_weight !== undefined ? data.score_utility_weight : 0.15);
         const seed = Number(data.seed || 42);
         const myAi = ++aiToken;
-        await stopPonder();
+        stopPonder();
         enqueueEngineOp(async () => {
           try {
             if (aiToken !== myAi) return;
@@ -2090,6 +2091,7 @@
             if (aiToken !== myAi) return;
             post({ type: "ai_move_result", req_id: reqId, result: res });
           } catch (err) {
+            if (aiToken !== myAi) return;
             post({ type: "ai_move_result", req_id: reqId, result: { error: String(err && err.message ? err.message : err) } });
           }
         });
@@ -2100,9 +2102,13 @@
         const reqId = data.req_id;
         const simsPerModel = Math.max(1, Number(data.sims_per_model || 16));
         const myBatch = ++batchToken;
-        await stopPonder();
+        stopPonder();
         enqueueEngineOp(async () => {
           try {
+            if (batchToken !== myBatch) {
+              post({ type: "compare_done", req_id: reqId, rows: [], cancelled: true });
+              return;
+            }
             const st = GameState.fromDict(data.state);
             const rows = await engine.compareAllModels(
               st,
@@ -2114,7 +2120,7 @@
             );
             post({ type: "compare_done", req_id: reqId, rows, cancelled: batchToken !== myBatch });
           } catch (err) {
-            post({ type: "error", message: `compare_models error: ${err && err.message ? err.message : String(err)}` });
+            post({ type: "error", scope: "compare", message: `compare_models error: ${err && err.message ? err.message : String(err)}` });
             post({ type: "compare_done", req_id: reqId, rows: [], cancelled: true });
           }
         });
@@ -2130,9 +2136,13 @@
         const moves = Array.from(data.moves || [], Number);
         const simsPerMove = Math.max(1, Number(data.sims_per_move || 64));
         const myBatch = ++batchToken;
-        await stopPonder();
+        stopPonder();
         enqueueEngineOp(async () => {
           try {
+            if (batchToken !== myBatch) {
+              post({ type: "analyze_game_done", req_id: reqId, plies: [], cancelled: true });
+              return;
+            }
             const plies = await engine.analyzeFullGame(
               modelId,
               n,
@@ -2147,7 +2157,7 @@
             );
             post({ type: "analyze_game_done", req_id: reqId, plies, cancelled: batchToken !== myBatch });
           } catch (err) {
-            post({ type: "error", message: `analyze_game error: ${err && err.message ? err.message : String(err)}` });
+            post({ type: "error", scope: "review", message: `analyze_game error: ${err && err.message ? err.message : String(err)}` });
             post({ type: "analyze_game_done", req_id: reqId, plies: [], cancelled: true });
           }
         });

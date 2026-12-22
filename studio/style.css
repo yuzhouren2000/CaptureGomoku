@@ -71,14 +71,16 @@ html, body {
   border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer;
   transition: background 0.12s, border-color 0.12s;
 }
-.btn:hover { background: #27344d; border-color: #3f547a; }
+.btn:hover:not(:disabled) { background: #27344d; border-color: #3f547a; }
+.btn:disabled { opacity: 0.45; cursor: not-allowed; }
 .btn.active { background: #1d4ed8; border-color: #60a5fa; color: #fff; }
 .btn-primary { background: #1d4ed8; border-color: #3b82f6; color: #fff; font-weight: 600; }
-.btn-primary:hover { background: #2563eb; }
+.btn-primary:hover:not(:disabled) { background: #2563eb; }
 .btn-accent { background: rgba(56, 189, 248, 0.16); border-color: rgba(56, 189, 248, 0.45); color: #7dd3fc; font-weight: 600; }
-.btn-accent:hover { background: rgba(56, 189, 248, 0.28); }
+.btn-accent:hover:not(:disabled) { background: rgba(56, 189, 248, 0.28); }
 .btn-danger { background: rgba(248, 113, 113, 0.15); border-color: rgba(248, 113, 113, 0.4); color: #fca5a5; }
 .btn-sm { padding: 4px 8px; font-size: 11.5px; }
+.btn-xs { padding: 2px 6px; font-size: 10.5px; }
 
 .workspace {
   flex: 1;
@@ -270,17 +272,33 @@ html, body {
 .cand-row.played-row { background: rgba(52, 211, 153, 0.12); }
 .cand-badge {
   display: inline-block; padding: 1px 5px; border-radius: 4px; font-weight: 700; font-size: 11px;
+  white-space: nowrap;
 }
 .cand-pv { color: var(--muted); font-size: 10.5px; max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .chart-card { flex-shrink: 0; }
-.chart-toggles { display: flex; gap: 8px; font-size: 11px; color: var(--muted); }
+.chart-toggles { display: flex; align-items: center; gap: 8px; font-size: 11px; color: var(--muted); }
 .chart-toggles input { accent-color: var(--accent); }
-.chart-wrap canvas { width: 100%; height: 145px; display: block; cursor: pointer; }
+.chart-wrap canvas { width: 100%; height: 126px; display: block; cursor: pointer; }
 
-.tree-card { flex: 1; min-height: 130px; display: flex; flex-direction: column; }
-.tree-wrap { flex: 1; min-height: 105px; overflow: auto; background: #101725; border-radius: 6px; border: 1px solid var(--border); }
-#tree-canvas { display: block; cursor: pointer; }
+.tree-card { flex: 0 0 auto; min-height: 0; display: flex; flex-direction: column; }
+.tree-header-actions { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
+.tree-wrap {
+  position: relative;
+  height: 124px;
+  max-height: 124px;
+  overflow: auto;
+  background: #101725;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  scrollbar-width: thin;
+  scrollbar-color: #334155 transparent;
+}
+.tree-card.tree-expanded .tree-wrap { height: 220px; max-height: 220px; }
+.tree-card.tree-collapsed .tree-wrap { display: none; }
+.tree-card.tree-collapsed .card-header { margin-bottom: 0; }
+.tree-sizer { position: relative; min-width: 100%; min-height: 100%; }
+#tree-canvas { position: sticky; left: 0; top: 0; display: block; cursor: pointer; }
 
 /* Modals */
 .modal-backdrop {
@@ -327,14 +345,16 @@ kbd {
 
 .toast-container {
   position: fixed;
-  right: 14px;
-  bottom: 14px;
+  top: 56px;
+  left: 50%;
+  transform: translateX(-50%);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  align-items: center;
+  gap: 6px;
   z-index: 200;
   pointer-events: none;
-  max-width: min(360px, calc(100vw - 28px));
+  max-width: min(420px, calc(100vw - 24px));
 }
 .toast {
   background: #1e293b;
@@ -370,6 +390,11 @@ kbd {
   #board-canvas {
     width: min(760px, calc(100vw - 236px - 360px - 40px), calc(100vh - 140px));
   }
+  .eval-card { padding: 8px 9px; }
+  .candidates-card, .chart-card, .tree-card { padding: 8px 9px; }
+  .cand-table-wrap { max-height: 150px; }
+  .chart-wrap canvas { height: 112px; }
+  .tree-wrap { height: 114px; max-height: 114px; }
 }
 
 /* Tablet & narrow desktop: page scrolls, 2-column board + analysis, controls below */
@@ -396,7 +421,7 @@ kbd {
   #board-canvas {
     width: min(760px, calc(100vw - 340px - 32px), calc(100dvh - 120px));
   }
-  .tree-card { min-height: 160px; }
+  .tree-wrap { height: 124px; max-height: 124px; }
 }
 
 /* Phone: single column (board -> analysis -> controls), crisp 2-row header */
@@ -448,6 +473,10 @@ kbd {
   .cand-table { font-size: 12.5px; }
   .cand-table td, .cand-table th { padding: 6px 4px; }
   .cand-table-wrap { max-height: 260px; }
+  .tree-wrap { height: 132px; max-height: 132px; }
+  .tree-card.tree-expanded .tree-wrap { height: 220px; max-height: 220px; }
+  .tree-header-actions .btn-xs { min-height: 28px; padding: 3px 8px; font-size: 11.5px; }
+  .toast-container { top: 92px; }
   .modal, .modal-lg {
     width: 100vw; max-width: 100vw; max-height: 92dvh;
     border-radius: 12px 12px 0 0;
