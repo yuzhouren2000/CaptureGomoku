@@ -590,11 +590,8 @@ class LiveMCTSEngine:
         candidates: List[Dict[str, Any]] = []
         for ch in children[:top_k]:
             vc = ch.visits
-            # Child's value_sum is in child.to_play's perspective (after move ch.action)
-            child_val = (ch.value_sum / vc) if vc > 0 else (2.0 * ch.raw_win_cur - 1.0)
-            # After ch.action, if to_play did NOT switch (e.g. bonus/remove/chain same player), child.to_play == st.to_play
-            # Compute mover-perspective value:
-            mover_val = child_val if ch.to_play == st.to_play else -child_val
+            # ch.value_sum is accumulated in parent (st.to_play) perspective during backprop
+            mover_val = (ch.value_sum / vc) if vc > 0 else (2.0 * ch.raw_win_cur - 1.0)
             mover_winrate = 0.5 * (mover_val + 1.0)
             # Black perspective winrate: if st.to_play == BLACK, mover == Black; else mover == White
             winrate_black = mover_winrate if st.to_play == BLACK else (1.0 - mover_winrate)
