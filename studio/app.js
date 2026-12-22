@@ -713,20 +713,20 @@
     drawChart();
     if (studio.setupMode) return;
 
-    if (studio.ponderEnabled && !studio.autoPlay) {
-      startPondering();
-    } else if (studio.ponderEnabled && studio.autoPlay) {
-      // Pondering can still run while waiting if human turn, or AI move will use same engine
-      if (!isAiSide(node.state.to_play)) startPondering();
+    const willTriggerAi =
+      triggerAi &&
+      !node.state.done &&
+      isAiId(getSideSpec(node.state.to_play).id) &&
+      (studio.autoPlay || fromUser);
+
+    if (studio.ponderEnabled && !willTriggerAi) {
+      if (!studio.autoPlay || !isAiSide(node.state.to_play)) {
+        startPondering();
+      }
     }
 
-    if (triggerAi && !node.state.done) {
-      const spec = getSideSpec(node.state.to_play);
-      if (isAiId(spec.id)) {
-        if (studio.autoPlay || fromUser) {
-          scheduleAiIfNeeded();
-        }
-      }
+    if (willTriggerAi) {
+      scheduleAiIfNeeded();
     }
   }
 
