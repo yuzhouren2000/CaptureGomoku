@@ -296,6 +296,8 @@
     wsRetryTimer: null,
     engineBackend: "wasm",
     adapterInfo: null,
+    selfTestDiff: null,
+    fallbackReason: null,
     engineReady: false,
     aiLog: [],
     reqSeq: 1,
@@ -681,8 +683,11 @@
     if (msg.type === "engine_status") {
       studio.engineBackend = msg.backend || "wasm";
       if (msg.adapter_info !== undefined) studio.adapterInfo = msg.adapter_info;
+      if (msg.self_test_diff !== undefined) studio.selfTestDiff = msg.self_test_diff;
       if (msg.fallback_reason) {
-        showToast(`WebGPU 已回退到 WASM: ${msg.fallback_reason}`, "warn", 5000);
+        studio.fallbackReason = msg.fallback_reason;
+        const prefix = msg.backend === "wasm" ? "WebGPU 自检未通过，已切换 WASM" : "WebGPU 自检异常";
+        showToast(`${prefix}: ${msg.fallback_reason}`, "warn", 6000);
       }
       if (studio.engineReady) setEnginePill();
       return;
@@ -1988,6 +1993,8 @@
         engine: $("engine-select").value,
         backend: studio.engineBackend,
         adapter: studio.adapterInfo,
+        self_test_diff: studio.selfTestDiff,
+        fallback_reason: studio.fallbackReason,
         ai_log: studio.aiLog.slice(-40),
       },
     };
