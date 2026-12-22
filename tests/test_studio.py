@@ -179,6 +179,49 @@ class TestStudioEngine(unittest.TestCase):
         self.assertEqual(engine.root.to_play, WHITE)
         self.assertEqual(mv["action"], 4 * 9 + 4)
 
+    def test_terminal_winrate_states_equal_and_custom_reserves(self) -> None:
+        from capture_gomoku.analyzer import _states_equal
+
+        # Custom asymmetric reserves & missing on_board_* fields
+        st_custom = CaptureGomokuState(9, 12, 8)
+        st_custom.step(4 * 9 + 4)  # B
+        d = state_to_dict(st_custom)
+        del d["on_board_black"]
+        del d["on_board_white"]
+        st_rt = state_from_dict(d)
+        self.assertEqual(st_rt.init_reserve_black, 12)
+        self.assertEqual(st_rt.init_reserve_white, 8)
+        self.assertEqual(st_rt.on_board_black, 1)
+        self.assertEqual(st_rt.on_board_white, 0)
+        self.assertTrue(_states_equal(st_custom, st_rt))
+
+        # _states_equal must differentiate init_rb/init_rw and is_bonus_move
+        st_diff_init = state_from_dict(d)
+        st_diff_init.init_reserve_black = 20
+        self.assertFalse(_states_equal(st_custom, st_diff_init))
+        st_diff_bonus = state_from_dict(d)
+        st_diff_bonus.is_bonus_move = True
+        self.assertFalse(_states_equal(st_custom, st_diff_bonus))
+
+        # Analyze a game ending in Black win (rw=0 after 1 move) -> terminal win_black must be 1.0, not 0.5
+        engine = LiveMCTSEngine(self.registry, batch_size=4)
+        st_end = CaptureGomokuState(7, 10, 1)
+        moves = [0, 1, 2]  # B(0), W(1)->rw=0! B wins on ply 2? Wait: TERM_RESERVE_EXHAUSTED checks opp reserve after B move
+        st_end.step(0)  # B (rb=9)
+        st_end.step(1)  # W (rw=0, board not full -> B's turn, B plays 2 -> opp rw=0 -> B wins!)
+        st_end.step(2)
+        self.assertTrue(st_end.done)
+        self.assertEqual(st_end.winner, BLACK)
+        plies = engine.analyze_full_game("lv10", 7, 10, 1, moves, sims_per_move=4)
+        self.assertEqual(len(plies), 4)
+        self.assertEqual(plies[-1]["win_black"], 1.0)
+        self.assertEqual(plies[-1]["raw_win_black"], 1.0)
+        self.assertEqual(plies[-1]["blunder_level"], "none")
+        engine.set_position(st_end, "lv10")
+        snap_end = engine.snapshot(top_k=5)
+        self.assertEqual(snap_end["mcts_win_black"], 1.0)
+        self.assertEqual(snap_end["raw_win_black"], 1.0)
+
 
 class TestStudioServer(AioHTTPTestCase):
     async def get_application(self):
@@ -208,6 +251,7 @@ class TestStudioServer(AioHTTPTestCase):
         st = CaptureGomokuState(7, 15, 15)
         await ws.send_json({
             "type": "ponder_start",
+            "ponder_id": 77,
             "model_id": "lv10",
             "state": state_to_dict(st),
             "max_visits": 25,
@@ -217,17 +261,21 @@ class TestStudioServer(AioHTTPTestCase):
         for _ in range(8):
             msg = await ws.receive_json(timeout=15.0)
             if msg.get("type") == "ponder_update":
+                self.assertEqual(msg.get("ponder_id"), 77)
                 got_update = True
                 if msg.get("visits", 0) >= 5:
                     break
         self.assertTrue(got_update)
 
+        # Send ai_move for a DIFFERENT position (after Black plays 0) -> must NOT report reused_tree
+        st_moved = st.clone()
+        st_moved.step(0)
         await ws.send_json({
             "type": "ai_move",
             "req_id": 99,
-            "model_id": "lv02",
-            "state": state_to_dict(st),
-            "num_sims": 8,
+            "model_id": "lv10",
+            "state": state_to_dict(st_moved),
+            "num_sims": 6,
             "temperature": 0.0,
             "score_utility_weight": 0.15,
         })
@@ -238,7 +286,8 @@ class TestStudioServer(AioHTTPTestCase):
                 got_ai = msg["result"]
                 break
         self.assertIsNotNone(got_ai)
-        self.assertIn(got_ai["action"], st.legal_actions())
+        self.assertFalse(got_ai.get("reused_tree", True))
+        self.assertIn(got_ai["action"], st_moved.legal_actions())
         await ws.close()
 
 

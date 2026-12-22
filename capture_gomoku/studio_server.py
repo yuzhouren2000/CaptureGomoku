@@ -14,7 +14,7 @@ from typing import Any, Dict, List, Optional
 
 from aiohttp import WSMsgType, web
 
-from .analyzer import LiveMCTSEngine, ModelRegistry, state_from_dict
+from .analyzer import LiveMCTSEngine, ModelRegistry, _states_equal, state_from_dict
 
 ROOT_DIR = Path(__file__).resolve().parents[1]
 MODELS_DIR = ROOT_DIR / "models"
@@ -102,9 +102,10 @@ class StudioApp:
 
         ponder_task: Optional[asyncio.Task] = None
         ponder_active = False
+        ponder_token = 0
+        ponder_id: Any = None
         ponder_max_visits = 3000
         ponder_model = "lv10"
-        ponder_state: Optional[Dict[str, Any]] = None
         ponder_suw = 0.15
         cancel_event: Optional[threading.Event] = None
         last_send_ts = 0.0
@@ -119,8 +120,9 @@ class StudioApp:
                 pass
 
         async def stop_ponder() -> None:
-            nonlocal ponder_task, ponder_active
+            nonlocal ponder_task, ponder_active, ponder_token
             ponder_active = False
+            ponder_token += 1
             if ponder_task is not None and not ponder_task.done():
                 ponder_task.cancel()
                 try:
@@ -129,31 +131,36 @@ class StudioApp:
                     pass
             ponder_task = None
 
-        async def ponder_loop() -> None:
+        async def ponder_loop(my_token: int, my_ponder_id: Any) -> None:
             nonlocal last_send_ts
             try:
-                while ponder_active and not ws.closed:
+                while ponder_active and my_token == ponder_token and not ws.closed:
                     if studio.engine.root is None or studio.engine.root.state is None or studio.engine.root.state.done:
                         break
                     visits = studio.engine.root.visits
                     if visits >= ponder_max_visits:
                         snap = studio.engine.snapshot(top_k=15)
                         snap["type"] = "ponder_update"
+                        snap["ponder_id"] = my_ponder_id
                         snap["max_visits"] = ponder_max_visits
                         await safe_send(snap)
                         break
                     await loop.run_in_executor(studio.pool, studio.engine.step_batch, 8)
+                    if not ponder_active or my_token != ponder_token:
+                        break
                     now = time.perf_counter()
                     if studio.engine.root.visits <= 2 or (now - last_send_ts) >= 0.20:
                         last_send_ts = now
                         snap = studio.engine.snapshot(top_k=15)
                         snap["type"] = "ponder_update"
+                        snap["ponder_id"] = my_ponder_id
                         snap["max_visits"] = ponder_max_visits
                         await safe_send(snap)
-                # Final snapshot after stopping/finishing
-                if studio.engine.root is not None and studio.engine.root.state is not None:
+                # Final snapshot only if not superseded/stopped
+                if ponder_active and my_token == ponder_token and studio.engine.root is not None and studio.engine.root.state is not None:
                     snap = studio.engine.snapshot(top_k=15)
                     snap["type"] = "ponder_update"
+                    snap["ponder_id"] = my_ponder_id
                     snap["max_visits"] = ponder_max_visits
                     await safe_send(snap)
             except asyncio.CancelledError:
@@ -161,23 +168,27 @@ class StudioApp:
             except Exception as exc:
                 await safe_send({"type": "error", "message": f"ponder error: {exc}"})
 
-        async def start_ponder(model_id: str, state_dict: Dict[str, Any], max_visits: int, suw: float) -> None:
-            nonlocal ponder_task, ponder_active, ponder_max_visits, ponder_model, ponder_state, ponder_suw
+        async def start_ponder(model_id: str, state_dict: Dict[str, Any], max_visits: int, suw: float, my_ponder_id: Any) -> None:
+            nonlocal ponder_task, ponder_active, ponder_token, ponder_id, ponder_max_visits, ponder_model, ponder_suw
             await stop_ponder()
-            ponder_max_visits = int(max_visits)
+            my_token = ponder_token
+            ponder_id = my_ponder_id
+            ponder_max_visits = max(1, int(max_visits))
             ponder_model = str(model_id)
-            ponder_state = state_dict
             ponder_suw = float(suw)
             st = state_from_dict(state_dict)
             await loop.run_in_executor(studio.pool, studio.engine.set_position, st, ponder_model, ponder_suw)
+            if my_token != ponder_token:
+                return
             # Push immediate initial snapshot (raw NN + root diagnostics)
             init_snap = studio.engine.snapshot(top_k=15)
             init_snap["type"] = "ponder_update"
+            init_snap["ponder_id"] = my_ponder_id
             init_snap["max_visits"] = ponder_max_visits
             await safe_send(init_snap)
-            if not st.done and ponder_max_visits > 1:
+            if not st.done and ponder_max_visits > 1 and my_token == ponder_token:
                 ponder_active = True
-                ponder_task = asyncio.create_task(ponder_loop())
+                ponder_task = asyncio.create_task(ponder_loop(my_token, my_ponder_id))
 
         try:
             async for msg in ws:
@@ -190,94 +201,115 @@ class StudioApp:
                 mtype = data.get("type")
 
                 if mtype == "ponder_start":
-                    await start_ponder(
-                        data.get("model_id", "lv10"),
-                        data["state"],
-                        int(data.get("max_visits", 3000)),
-                        float(data.get("score_utility_weight", 0.15)),
-                    )
+                    try:
+                        await start_ponder(
+                            data.get("model_id", "lv10"),
+                            data["state"],
+                            int(data.get("max_visits", 3000)),
+                            float(data.get("score_utility_weight", 0.15)),
+                            data.get("ponder_id"),
+                        )
+                    except Exception as exc:
+                        await safe_send({"type": "error", "message": f"ponder_start error: {exc}"})
 
                 elif mtype == "ponder_stop":
                     await stop_ponder()
 
                 elif mtype == "ai_move":
                     req_id = data.get("req_id")
-                    model_id = str(data.get("model_id", "lv10"))
-                    num_sims = int(data.get("num_sims", 128))
-                    temp = float(data.get("temperature", 0.0))
-                    suw = float(data.get("score_utility_weight", 0.15))
-                    seed = int(data.get("seed", 42))
-                    st = state_from_dict(data["state"])
+                    try:
+                        model_id = str(data.get("model_id", "lv10"))
+                        num_sims = max(1, int(data.get("num_sims", 128)))
+                        temp = float(data.get("temperature", 0.0))
+                        suw = float(data.get("score_utility_weight", 0.15))
+                        seed = int(data.get("seed", 42))
+                        st = state_from_dict(data["state"])
 
-                    # Reuse ongoing tree if same model & position with sufficient visits
-                    reusable = (
-                        studio.engine.model_id == model_id
-                        and studio.engine.root is not None
-                        and studio.engine.root.state is not None
-                        and studio.engine.root.visits >= max(1, num_sims - 8)
-                    )
-                    if not reusable:
-                        await stop_ponder()
-                    async with pending_lock:
-                        res = await loop.run_in_executor(
-                            studio.pool,
-                            lambda: studio.engine.choose_move(
-                                st, model_id, num_sims=num_sims, temperature=temp, score_utility_weight=suw, seed=seed
-                            ),
+                        # Stop ponder loop to prevent racing engine.root; set_position still reuses tree if model & state match
+                        reusable = (
+                            studio.engine.model_id == model_id
+                            and studio.engine.root is not None
+                            and studio.engine.root.state is not None
+                            and _states_equal(studio.engine.root.state, st)
+                            and studio.engine.root.visits >= max(1, num_sims - 8)
                         )
-                    await safe_send({"type": "ai_move_result", "req_id": req_id, "result": res})
+                        await stop_ponder()
+                        async with pending_lock:
+                            res = await loop.run_in_executor(
+                                studio.pool,
+                                lambda: studio.engine.choose_move(
+                                    st,
+                                    model_id,
+                                    num_sims=num_sims,
+                                    temperature=temp,
+                                    score_utility_weight=suw,
+                                    seed=seed,
+                                ),
+                            )
+                        res["reused_tree"] = bool(reusable)
+                        await safe_send({"type": "ai_move_result", "req_id": req_id, "result": res})
+                    except Exception as exc:
+                        await safe_send({"type": "ai_move_result", "req_id": req_id, "result": {"error": str(exc)}})
 
                 elif mtype == "compare_models":
                     req_id = data.get("req_id")
-                    sims_per_model = int(data.get("sims_per_model", 24))
-                    st = state_from_dict(data["state"])
-                    await stop_ponder()
-                    if cancel_event is not None:
-                        cancel_event.set()
-                    cancel_event = threading.Event()
-                    ev = cancel_event
+                    try:
+                        sims_per_model = max(1, int(data.get("sims_per_model", 24)))
+                        st = state_from_dict(data["state"])
+                        await stop_ponder()
+                        if cancel_event is not None:
+                            cancel_event.set()
+                        cancel_event = threading.Event()
+                        ev = cancel_event
 
-                    def _prog(done_i: int, total_i: int, row: Dict[str, Any]) -> None:
-                        asyncio.run_coroutine_threadsafe(
-                            safe_send({"type": "compare_progress", "req_id": req_id, "done": done_i, "total": total_i, "row": row}),
-                            loop,
-                        )
+                        def _prog(done_i: int, total_i: int, row: Dict[str, Any]) -> None:
+                            asyncio.run_coroutine_threadsafe(
+                                safe_send({"type": "compare_progress", "req_id": req_id, "done": done_i, "total": total_i, "row": row}),
+                                loop,
+                            )
 
-                    async with pending_lock:
-                        rows = await loop.run_in_executor(
-                            studio.pool,
-                            lambda: studio.engine.compare_all_models(st, sims_per_model=sims_per_model, progress_cb=_prog, cancel_flag=ev),
-                        )
-                    await safe_send({"type": "compare_done", "req_id": req_id, "rows": rows})
+                        async with pending_lock:
+                            rows = await loop.run_in_executor(
+                                studio.pool,
+                                lambda: studio.engine.compare_all_models(st, sims_per_model=sims_per_model, progress_cb=_prog, cancel_flag=ev),
+                            )
+                        await safe_send({"type": "compare_done", "req_id": req_id, "rows": rows, "cancelled": ev.is_set()})
+                    except Exception as exc:
+                        await safe_send({"type": "error", "message": f"compare_models error: {exc}"})
+                        await safe_send({"type": "compare_done", "req_id": req_id, "rows": [], "cancelled": True})
 
                 elif mtype == "analyze_game":
                     req_id = data.get("req_id")
-                    model_id = str(data.get("model_id", "lv10"))
-                    n = int(data.get("n", 15))
-                    rb = int(data.get("rb", 40))
-                    rw = int(data.get("rw", 40))
-                    moves = [int(x) for x in data.get("moves", [])]
-                    sims_per_move = int(data.get("sims_per_move", 64))
-                    await stop_ponder()
-                    if cancel_event is not None:
-                        cancel_event.set()
-                    cancel_event = threading.Event()
-                    ev = cancel_event
+                    try:
+                        model_id = str(data.get("model_id", "lv10"))
+                        n = max(5, min(19, int(data.get("n", 15))))
+                        rb = max(1, min(225, int(data.get("rb", 40))))
+                        rw = max(1, min(225, int(data.get("rw", 40))))
+                        moves = [int(x) for x in data.get("moves", [])]
+                        sims_per_move = max(1, int(data.get("sims_per_move", 64)))
+                        await stop_ponder()
+                        if cancel_event is not None:
+                            cancel_event.set()
+                        cancel_event = threading.Event()
+                        ev = cancel_event
 
-                    def _gprog(done_i: int, total_i: int, entry: Dict[str, Any]) -> None:
-                        asyncio.run_coroutine_threadsafe(
-                            safe_send({"type": "analyze_game_progress", "req_id": req_id, "done": done_i, "total": total_i, "entry": entry}),
-                            loop,
-                        )
+                        def _gprog(done_i: int, total_i: int, entry: Dict[str, Any]) -> None:
+                            asyncio.run_coroutine_threadsafe(
+                                safe_send({"type": "analyze_game_progress", "req_id": req_id, "done": done_i, "total": total_i, "entry": entry}),
+                                loop,
+                            )
 
-                    async with pending_lock:
-                        plies = await loop.run_in_executor(
-                            studio.pool,
-                            lambda: studio.engine.analyze_full_game(
-                                model_id, n, rb, rw, moves, sims_per_move=sims_per_move, progress_cb=_gprog, cancel_flag=ev
-                            ),
-                        )
-                    await safe_send({"type": "analyze_game_done", "req_id": req_id, "plies": plies})
+                        async with pending_lock:
+                            plies = await loop.run_in_executor(
+                                studio.pool,
+                                lambda: studio.engine.analyze_full_game(
+                                    model_id, n, rb, rw, moves, sims_per_move=sims_per_move, progress_cb=_gprog, cancel_flag=ev
+                                ),
+                            )
+                        await safe_send({"type": "analyze_game_done", "req_id": req_id, "plies": plies, "cancelled": ev.is_set()})
+                    except Exception as exc:
+                        await safe_send({"type": "error", "message": f"analyze_game error: {exc}"})
+                        await safe_send({"type": "analyze_game_done", "req_id": req_id, "plies": [], "cancelled": True})
 
                 elif mtype == "cancel_job":
                     if cancel_event is not None:

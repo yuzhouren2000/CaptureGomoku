@@ -298,6 +298,8 @@
     engineReady: false,
     reqSeq: 1,
     pendingAiReqId: null,
+    pendingAiModelId: null,
+    activePonderId: null,
     // Variation tree
     nodes: [],
     nodeById: new Map(),
@@ -319,12 +321,13 @@
     autoPlay: false,
     setupMode: false,
     setupTool: "black",
+    setupBackupState: null,
     batchBusy: false,
     aiBusy: false,
     aiTimer: null,
     hoverCandidate: null, // {candidate, pv}
     hoverBoardIdx: -1,
-    pendingTap: null, // {idx, nodeId} touch two-tap confirmation
+    pendingTap: null, // {idx, nodeId, kind} touch two-tap confirmation
     // Replays & comparison/review
     replays: [],
     compareRows: [],
@@ -336,9 +339,91 @@
     pad: 42,
     cell: 46,
     bubbleHit: [],
+    lineHit: [],
     // Cache
     lastAnalysisNode: null,
   };
+
+  // ==================== Helpers ====================
+  function clampInt(raw, min, max, fallback) {
+    const v = Number(raw);
+    if (!Number.isFinite(v)) return fallback;
+    return Math.max(min, Math.min(max, Math.round(v)));
+  }
+
+  function showToast(message, level = "info", durationMs = 3400) {
+    const box = $("toast-container");
+    if (!box) return;
+    const el = document.createElement("div");
+    el.className = `toast toast-${level}`;
+    el.textContent = message;
+    box.appendChild(el);
+    while (box.children.length > 4) box.removeChild(box.firstChild);
+    setTimeout(() => {
+      if (el.parentNode) el.parentNode.removeChild(el);
+    }, durationMs);
+  }
+
+  function syncNewGameInputs(n, rb, rw) {
+    const qn = $("quick-size"), qrb = $("quick-rb"), qrw = $("quick-rw");
+    if (qn) qn.value = String(n);
+    if (qrb) qrb.value = String(rb);
+    if (qrw) qrw.value = String(rw);
+    const mn = $("new-size"), mrb = $("new-rb"), mrw = $("new-rw");
+    if (mn) mn.value = String(n);
+    if (mrb) mrb.value = String(rb);
+    if (mrw) mrw.value = String(rw);
+  }
+
+  function invalidatePendingAi(sendCancel = true) {
+    clearTimeout(studio.aiTimer);
+    studio.aiTimer = null;
+    const hadPending = studio.aiBusy || studio.pendingAiReqId !== null;
+    studio.pendingAiReqId = null;
+    studio.pendingAiModelId = null;
+    studio.aiBusy = false;
+    if (sendCancel && hadPending && CFG.mode === "static") {
+      wsSend({ type: "cancel_ai" });
+    }
+  }
+
+  function clearReviewState() {
+    if (studio.reviewReqId !== null && studio.batchBusy) {
+      wsSend({ type: "cancel_job" });
+      studio.batchBusy = false;
+    }
+    studio.reviewReqId = null;
+    studio.reviewPlies = [];
+    studio.reviewNodes = [];
+    const rt = $("review-tbody"), rs = $("review-summary"), rst = $("review-status"), rpb = $("review-progress-bar");
+    if (rt) rt.innerHTML = "";
+    if (rs) rs.innerHTML = "";
+    if (rst) rst.textContent = "就绪";
+    if (rpb) rpb.style.width = "0%";
+  }
+
+  function clearCompareState() {
+    if (studio.compareReqId !== null && studio.batchBusy) {
+      wsSend({ type: "cancel_job" });
+      studio.batchBusy = false;
+    }
+    studio.compareReqId = null;
+    studio.compareRows = [];
+    const ct = $("compare-tbody"), cst = $("compare-status"), cpb = $("compare-progress-bar");
+    if (ct) ct.innerHTML = "";
+    if (cst) cst.textContent = "等待开始";
+    if (cpb) cpb.style.width = "0%";
+  }
+
+  function resetMatchUiOnNewTree(initialState) {
+    invalidatePendingAi(true);
+    clearReviewState();
+    clearCompareState();
+    studio.activePonderId = null;
+    studio.hoverCandidate = null;
+    studio.pendingTap = null;
+    syncNewGameInputs(initialState.n, initialState.init_rb, initialState.init_rw);
+  }
 
   // ==================== DOM Helpers ====================
   const $ = id => document.getElementById(id);
@@ -351,6 +436,7 @@
 
   // ==================== Variation Tree Management ====================
   function initTree(initialState, desc = "开局") {
+    resetMatchUiOnNewTree(initialState);
     const root = {
       id: 0,
       parent: null,
@@ -371,6 +457,7 @@
 
   function addNodeChild(parent, action, desc = "") {
     const st = parent.state.clone();
+    const moverColor = parent.state.to_play;
     const lbl = actionLabel(action, st.n, st.phase, st.last_place_idx);
     st.step(action);
     const child = {
@@ -382,7 +469,7 @@
       state: st,
       analysis: null,
       moveNumber: parent.moveNumber + 1,
-      desc: desc || `${st.to_play === BLACK ? "白" : "黑"} ${lbl}`,
+      desc: desc || `${moverColor === BLACK ? "黑" : "白"} ${lbl}`,
     };
     parent.children.push(child);
     studio.nodes.push(child);
@@ -397,6 +484,9 @@
     // Check legal
     const legal = cur.state.legalActions();
     if (!legal.includes(action)) return;
+    if (opts.fromUser !== false) {
+      invalidatePendingAi(true);
+    }
     // Follow existing child if already explored
     let next = cur.children.find(ch => ch.action === action);
     if (!next) {
@@ -404,11 +494,16 @@
     }
     studio.currentNode = next;
     studio.hoverCandidate = null;
-    onPositionChanged({ triggerAi: opts.triggerAi !== false, fromUser: opts.fromUser !== false });
+    onPositionChanged({
+      triggerAi: opts.triggerAi !== false,
+      fromUser: opts.fromUser !== false,
+      skipPonder: Boolean(opts.skipPonder),
+    });
   }
 
   function jumpToNode(node) {
     if (!node) return;
+    invalidatePendingAi(true);
     studio.currentNode = node;
     studio.hoverCandidate = null;
     onPositionChanged({ triggerAi: false, fromUser: false });
@@ -485,8 +580,11 @@
         };
         worker.onerror = err => {
           studio.wsConnected = false;
+          invalidatePendingAi(false);
+          studio.batchBusy = false;
           pill.textContent = "引擎异常";
           pill.className = "pill pill-err";
+          showToast("浏览器引擎发生异常，请刷新页面重试", "err");
           console.error("Worker error", err);
         };
         worker.postMessage({
@@ -516,6 +614,8 @@
     };
     ws.onclose = () => {
       studio.wsConnected = false;
+      invalidatePendingAi(false);
+      studio.batchBusy = false;
       const pill = $("ws-pill");
       pill.textContent = "已断开，重连中...";
       pill.className = "pill pill-err";
@@ -550,14 +650,18 @@
     if (CFG.mode === "static" && !studio.engineReady) return;
     const st = studio.currentNode.state;
     if (st.done) {
+      studio.activePonderId = null;
       wsSend({ type: "ponder_stop" });
       return;
     }
     if (studio.batchBusy || studio.aiBusy) return;
     const modelId = $("engine-select").value || "lv10";
     const maxVisits = Number($("engine-max-visits").value || 4000);
+    const ponderId = studio.reqSeq++;
+    studio.activePonderId = ponderId;
     wsSend({
       type: "ponder_start",
+      ponder_id: ponderId,
       model_id: modelId,
       state: st.toBackend(),
       max_visits: maxVisits,
@@ -566,6 +670,7 @@
   }
 
   function stopPondering() {
+    studio.activePonderId = null;
     wsSend({ type: "ponder_stop" });
   }
 
@@ -593,11 +698,15 @@
       }
       return;
     } else if (msg.type === "ponder_update") {
+      if (msg.ponder_id !== undefined && msg.ponder_id !== null && msg.ponder_id !== studio.activePonderId) {
+        return;
+      }
+      if (msg.model_id !== $("engine-select").value) return;
       if (CFG.mode === "static" && studio.engineReady) setEnginePill();
       const node = studio.currentNode;
       if (node) {
+        if (msg.n !== node.state.n || msg.to_play !== node.state.to_play || msg.phase !== node.state.phase) return;
         node.analysis = msg;
-        if (msg.model_id !== $("engine-select").value) return;
       }
       renderAnalysisPanel(msg);
       drawBoard();
@@ -605,27 +714,26 @@
       drawTree();
     } else if (msg.type === "ai_move_result") {
       if (msg.req_id !== studio.pendingAiReqId) return;
+      const aiModelId = studio.pendingAiModelId || $("engine-select").value;
+      studio.pendingAiReqId = null;
+      studio.pendingAiModelId = null;
       studio.aiBusy = false;
+      if (CFG.mode === "static" && studio.engineReady) setEnginePill();
       const res = msg.result || {};
       if (res.error || res.action === undefined || res.action < 0) {
+        if (res.error) showToast(`AI 走子失败: ${res.error}`, "err");
         renderAnalysisPanel(studio.currentNode && studio.currentNode.analysis);
         return;
       }
-      // Record AI metadata on new node (do not trigger inside onPositionChanged; handled cleanly below)
-      playMoveOnTree(res.action, {
-        triggerAi: false,
-        fromUser: false,
-        desc: `${res.label} (${res.visits || 0} visits)`,
-      });
-      const cur = studio.currentNode;
-      if (cur && res.top_candidates && res.top_candidates.length > 0) {
-        // Seed initial analysis snapshot while pondering continues
-        cur.analysis = {
-          model_id: $("engine-select").value,
-          to_play: cur.parent ? cur.parent.state.to_play : cur.state.to_play,
-          n: cur.state.n,
-          phase: cur.parent ? cur.parent.state.phase : cur.state.phase,
-          done: cur.state.done,
+      // Attach parent's top candidates to parent node if parent lacks analysis (do NOT pollute child node!)
+      const prevNode = studio.currentNode;
+      if (prevNode && res.top_candidates && res.top_candidates.length > 0 && !prevNode.analysis) {
+        prevNode.analysis = {
+          model_id: aiModelId,
+          to_play: prevNode.state.to_play,
+          n: prevNode.state.n,
+          phase: prevNode.state.phase,
+          done: prevNode.state.done,
           visits: res.visits || 0,
           raw_win_black: res.winrate_black ?? 0.5,
           mcts_win_black: res.winrate_black ?? 0.5,
@@ -641,11 +749,15 @@
           has_ownership: false,
           has_opp_policy: false,
         };
-        renderAnalysisPanel(cur.analysis);
-        drawBoard();
-        drawChart();
-        drawTree();
       }
+      // Record AI metadata on new node (skip throwaway ponder_start; decide below)
+      playMoveOnTree(res.action, {
+        triggerAi: false,
+        fromUser: false,
+        skipPonder: true,
+        desc: `${res.label} (${res.visits || 0} visits)`,
+      });
+      const cur = studio.currentNode;
       // Continue AI automatically for CHOOSE_LINE, REMOVE, and bonus/chain moves in Human vs AI
       const aiContinues =
         cur &&
@@ -656,7 +768,7 @@
             isAiSide(cur.state.to_play)));
       if (aiContinues) {
         scheduleAiIfNeeded();
-      } else if (studio.ponderEnabled && !studio.autoPlay) {
+      } else if (studio.ponderEnabled && !studio.autoPlay && cur && !cur.state.done) {
         startPondering();
       }
     } else if (msg.type === "compare_progress") {
@@ -669,8 +781,12 @@
       if (msg.req_id !== studio.compareReqId) return;
       studio.batchBusy = false;
       studio.compareRows = msg.rows || studio.compareRows;
-      $("compare-status").textContent = `对比完成 (${studio.compareRows.length} 个模型)`;
-      $("compare-progress-bar").style.width = "100%";
+      if (msg.cancelled) {
+        $("compare-status").textContent = `对比已取消 (已完成 ${studio.compareRows.length} 个模型)`;
+      } else {
+        $("compare-status").textContent = `对比完成 (${studio.compareRows.length} 个模型)`;
+        $("compare-progress-bar").style.width = "100%";
+      }
       renderCompareTableAndChart();
       if (CFG.mode === "static" && studio.engineReady) setEnginePill();
       if (studio.ponderEnabled && !studio.autoPlay) startPondering();
@@ -684,15 +800,20 @@
       if (msg.req_id !== studio.reviewReqId) return;
       studio.batchBusy = false;
       studio.reviewPlies = msg.plies || studio.reviewPlies;
-      $("review-status").textContent = `复盘完成，共 ${studio.reviewPlies.length} 手`;
-      $("review-progress-bar").style.width = "100%";
+      if (msg.cancelled) {
+        $("review-status").textContent = `复盘已取消 (已完成 ${studio.reviewPlies.length} 手)`;
+      } else {
+        $("review-status").textContent = `复盘完成，共 ${studio.reviewPlies.length} 手`;
+        $("review-progress-bar").style.width = "100%";
+      }
       renderReviewTable();
       renderReviewSummary();
       // Attach analyzed winrates back to main-line tree nodes for chart
       const mainNodes = studio.reviewNodes;
       for (let i = 0; i < studio.reviewPlies.length && i < mainNodes.length; i++) {
         const entry = studio.reviewPlies[i];
-        if (!mainNodes[i].analysis) mainNodes[i].analysis = {};
+        if (!studio.nodeById.has(mainNodes[i].id)) continue;
+        if (!mainNodes[i].analysis) mainNodes[i].analysis = { model_id: $("review-model").value };
         mainNodes[i].analysis.mcts_win_black = entry.win_black;
         mainNodes[i].analysis.raw_win_black = entry.raw_win_black;
         mainNodes[i].analysis.pred_diff_black = entry.pred_diff_black;
@@ -702,12 +823,16 @@
       if (CFG.mode === "static" && studio.engineReady) setEnginePill();
       if (studio.ponderEnabled && !studio.autoPlay) startPondering();
     } else if (msg.type === "error") {
+      invalidatePendingAi(false);
+      studio.batchBusy = false;
+      if (CFG.mode === "static" && studio.engineReady) setEnginePill();
+      showToast(`引擎错误: ${msg.message || "未知错误"}`, "err", 5000);
       console.error("Server error:", msg.message);
     }
   }
 
   // ==================== Position Change Orchestration ====================
-  function onPositionChanged({ triggerAi = true, fromUser = true } = {}) {
+  function onPositionChanged({ triggerAi = true, fromUser = true, skipPonder = false } = {}) {
     const node = studio.currentNode;
     if (!node) return;
     studio.pendingTap = null;
@@ -727,7 +852,7 @@
       isAiId(getSideSpec(node.state.to_play).id) &&
       (studio.autoPlay || fromUser);
 
-    if (studio.ponderEnabled && !willTriggerAi) {
+    if (!skipPonder && studio.ponderEnabled && !willTriggerAi) {
       if (!studio.autoPlay || !isAiSide(node.state.to_play)) {
         startPondering();
       }
@@ -770,6 +895,7 @@
     if (!node || node.state.done) return;
     studio.aiBusy = true;
     studio.pendingAiReqId = studio.reqSeq++;
+    studio.pendingAiModelId = spec.id;
     stopPondering();
     wsSend({
       type: "ai_move",
@@ -833,19 +959,6 @@
     const st = node ? node.state : null;
     if (!st) return;
 
-    if (!snap || !snap.model_id) {
-      const est = 0.5;
-      $("eval-black-pct").textContent = "50.0%";
-      $("eval-white-pct").textContent = "50.0%";
-      $("winrate-bar-black").style.width = "50%";
-      $("eval-mcts-wr").textContent = "--";
-      $("eval-diff").textContent = "--";
-      $("eval-visits").textContent = "0";
-      $("eval-main-pv").textContent = "主变化: --";
-      $("cand-tbody").innerHTML = `<tr><td colspan="7" style="color:#8fa3bf;text-align:center;padding:10px;">等待分析...</td></tr>`;
-      return;
-    }
-
     if (st.done) {
       const wb = st.winner === BLACK ? 1.0 : (st.winner === WHITE ? 0.0 : 0.5);
       $("eval-black-pct").textContent = `${(wb * 100).toFixed(1)}%`;
@@ -854,8 +967,22 @@
       $("eval-mcts-wr").textContent = `${(wb * 100).toFixed(1)}%`;
       $("eval-diff").textContent = `${(st.reserve_black - st.reserve_white >= 0 ? "+" : "")}${st.reserve_black - st.reserve_white}`;
       $("eval-visits").textContent = "终局";
+      $("eval-meta").textContent = st.winner === BLACK ? "终局 · 黑胜" : st.winner === WHITE ? "终局 · 白胜" : "终局 · 和局";
       $("eval-main-pv").textContent = st.winner === BLACK ? "黑方获胜" : st.winner === WHITE ? "白方获胜" : "和局";
       $("cand-tbody").innerHTML = `<tr><td colspan="7" style="color:#8fa3bf;text-align:center;padding:10px;">对局已结束</td></tr>`;
+      return;
+    }
+
+    if (!snap || !snap.model_id) {
+      $("eval-black-pct").textContent = "50.0%";
+      $("eval-white-pct").textContent = "50.0%";
+      $("winrate-bar-black").style.width = "50%";
+      $("eval-mcts-wr").textContent = "--";
+      $("eval-diff").textContent = "--";
+      $("eval-visits").textContent = "0";
+      $("eval-meta").textContent = "等待分析...";
+      $("eval-main-pv").textContent = "主变化: --";
+      $("cand-tbody").innerHTML = `<tr><td colspan="7" style="color:#8fa3bf;text-align:center;padding:10px;">等待分析...</td></tr>`;
       return;
     }
 
@@ -912,6 +1039,8 @@
         drawBoard();
       });
       tr.addEventListener("click", () => {
+        studio.hoverCandidate = null;
+        $("pv-hover-tag").textContent = "";
         playMoveOnTree(c.action, { fromUser: true, triggerAi: true });
       });
       tbody.appendChild(tr);
@@ -1046,8 +1175,9 @@
       }
     }
 
-    // Ownership heatmap
-    const snap = node.analysis;
+    // Ownership heatmap (only show overlays matching currently selected engine)
+    const rawSnap = node.analysis;
+    const snap = rawSnap && rawSnap.model_id === $("engine-select").value ? rawSnap : null;
     if (studio.showOwnership && snap && snap.ownership) {
       const own = snap.ownership;
       for (let r = 0; r < n; r++) {
@@ -1131,8 +1261,8 @@
       drawStone(x, y, stoneR, v, 1.0, label);
     }
 
-    // Last move marker
-    if (studio.showLastMove && st.last_place_idx >= 0 && st.last_place_idx < n * n) {
+    // Last move marker (only if stone is still on board and not in setup mode)
+    if (studio.showLastMove && !studio.setupMode && st.last_place_idx >= 0 && st.last_place_idx < n * n && st.board[st.last_place_idx] !== EMPTY) {
       const lr = Math.floor(st.last_place_idx / n), lc = st.last_place_idx % n;
       const [lx, ly] = boardToPixel(lr, lc, n);
       ctx.beginPath();
@@ -1159,26 +1289,51 @@
       }
     }
 
-    // Candidate choose-line overlays
-    if (!st.done && st.phase === PHASE_CHOOSE_LINE && snap && snap.candidates && !studio.setupMode) {
-      const lineCands = snap.candidates.filter(c => c.line_coords);
-      lineCands.forEach((c, i) => {
-        const coords = c.line_coords;
+    // Candidate choose-line overlays (ALWAYS show legal lines from mask even before analysis arrives)
+    studio.lineHit = [];
+    if (!st.done && st.phase === PHASE_CHOOSE_LINE && !studio.setupMode && st.last_place_idx >= 0) {
+      const nn = n * n;
+      const candByAct = new Map();
+      if (snap && snap.candidates) {
+        for (const c of snap.candidates) {
+          if (c.action >= nn) candByAct.set(c.action, c);
+        }
+      }
+      const lineItems = [];
+      for (let li = 0; li < NUM_LINE_ACTIONS; li++) {
+        if (!((st.candidate_lines_mask >> li) & 1)) continue;
+        const act = nn + li;
+        const coords = lineCoordsFor(act, n, PHASE_CHOOSE_LINE, st.last_place_idx);
+        if (!coords) continue;
+        lineItems.push({ action: act, coords, cand: candByAct.get(act) || null });
+      }
+      lineItems.sort((a, b) => ((b.cand ? b.cand.visits : 0) - (a.cand ? a.cand.visits : 0)));
+      const palette = ["#38bdf8", "#fbbf24", "#f472b6", "#34d399", "#a78bfa"];
+      const badgeR = compact ? 16 : 13;
+      lineItems.forEach((item, i) => {
+        const coords = item.coords;
         const [x0, y0] = boardToPixel(coords[0][0], coords[0][1], n);
         const [x1, y1] = boardToPixel(coords[4][0], coords[4][1], n);
+        const isPending = studio.pendingTap && studio.pendingTap.nodeId === node.id && studio.pendingTap.idx === item.action;
         ctx.save();
-        ctx.strokeStyle = ["#38bdf8", "#fbbf24", "#f472b6", "#34d399"][i % 4];
-        ctx.lineWidth = 6;
+        ctx.strokeStyle = isPending ? "#fde047" : palette[i % palette.length];
+        ctx.lineWidth = isPending ? 8 : 6;
         ctx.lineCap = "round";
         ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
-        const mx = (x0 + x1) / 2, my = (y0 + y1) / 2;
+        // Slight offset when multiple lines share the same midpoint
+        const frac = lineItems.length > 1 ? (0.35 + 0.3 * (i / Math.max(1, lineItems.length - 1))) : 0.5;
+        const mx = x0 + (x1 - x0) * frac, my = y0 + (y1 - y0) * frac;
         ctx.fillStyle = "#0f172a";
-        ctx.beginPath(); ctx.arc(mx, my, 13, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = isPending ? "#fde047" : palette[i % palette.length];
+        ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.arc(mx, my, badgeR, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
         ctx.fillStyle = "#fff";
-        ctx.font = "bold 11px Segoe UI";
+        ctx.font = `bold ${compact ? 11 : 10.5}px Segoe UI`;
         ctx.textAlign = "center"; ctx.textBaseline = "middle";
-        ctx.fillText(`${(c.winrate_black * 100).toFixed(0)}%`, mx, my);
+        const badgeTxt = item.cand ? `${(item.cand.winrate_black * 100).toFixed(0)}%` : `#${i + 1}`;
+        ctx.fillText(badgeTxt, mx, my);
         ctx.restore();
+        studio.lineHit.push({ action: item.action, coords, mx, my, rad: badgeR, candidate: item.cand });
       });
     }
 
@@ -1187,6 +1342,7 @@
       const pv = studio.hoverCandidate.pv;
       const sim = st.clone();
       const pvStones = [];
+      const pvLines = [];
       for (let step = 0; step < pv.length; step++) {
         const act = pv[step];
         if (sim.done) break;
@@ -1194,15 +1350,26 @@
         if (!legal.includes(act)) break;
         const mover = sim.to_play;
         const phaseBefore = sim.phase;
+        const lastPlaceBefore = sim.last_place_idx;
         sim.step(act);
         if (phaseBefore === PHASE_PLACE && act < n * n) {
           pvStones.push({ idx: act, color: mover, num: step + 1 });
         } else if (phaseBefore === PHASE_REMOVE && act < n * n) {
           pvStones.push({ idx: act, color: -mover, num: step + 1, remove: true });
         } else if (phaseBefore === PHASE_CHOOSE_LINE) {
-          const lc = lineCoordsFor(act, n, phaseBefore, sim.last_place_idx);
-          // Note: last_place_idx unchanged in resolve_line; handle using pre-step lastPlace
+          const lc = lineCoordsFor(act, n, phaseBefore, lastPlaceBefore);
+          if (lc) pvLines.push(lc);
         }
+      }
+      for (const lc of pvLines) {
+        const [x0, y0] = boardToPixel(lc[0][0], lc[0][1], n);
+        const [x1, y1] = boardToPixel(lc[4][0], lc[4][1], n);
+        ctx.save();
+        ctx.strokeStyle = "rgba(253, 224, 71, 0.72)";
+        ctx.lineWidth = 7;
+        ctx.lineCap = "round";
+        ctx.beginPath(); ctx.moveTo(x0, y0); ctx.lineTo(x1, y1); ctx.stroke();
+        ctx.restore();
       }
       for (const ps of pvStones) {
         const [x, y] = boardToPixel(Math.floor(ps.idx / n), ps.idx % n, n);
@@ -1348,13 +1515,19 @@
       }
     }
 
-    // Blunder markers from review
-    for (let ply = 0; ply < studio.reviewPlies.length && ply < mainLine.length; ply++) {
-      const rp = studio.reviewPlies[ply];
-      if (rp && rp.blunder_level && rp.blunder_level !== "none") {
-        const x = xOf(ply);
-        cctx.fillStyle = rp.blunder_level === "blunder" ? "#ef4444" : rp.blunder_level === "mistake" ? "#f97316" : "#fbbf24";
-        cctx.beginPath(); cctx.arc(x, padT + plotH - 4, 3.5, 0, Math.PI * 2); cctx.fill();
+    // Blunder markers from review (only when review matches current main line)
+    const reviewMatchesMain =
+      studio.reviewNodes.length > 0 &&
+      studio.reviewNodes.length === mainLine.length &&
+      studio.reviewNodes.every((rn, i) => rn === mainLine[i]);
+    if (reviewMatchesMain) {
+      for (let ply = 0; ply < studio.reviewPlies.length && ply < mainLine.length; ply++) {
+        const rp = studio.reviewPlies[ply];
+        if (rp && rp.blunder_level && rp.blunder_level !== "none") {
+          const x = xOf(ply);
+          cctx.fillStyle = rp.blunder_level === "blunder" ? "#ef4444" : rp.blunder_level === "mistake" ? "#f97316" : "#fbbf24";
+          cctx.beginPath(); cctx.arc(x, padT + plotH - 4, 3.5, 0, Math.PI * 2); cctx.fill();
+        }
       }
     }
 
@@ -1419,7 +1592,8 @@
       const isCur = nd === studio.currentNode;
       const isRoot = nd.id === 0;
       const mover = nd.parent ? nd.parent.state.to_play : BLACK;
-      const rp = nd.id > 0 && studio.reviewPlies[nd.moveNumber - 1];
+      const isReviewNode = nd.id > 0 && studio.reviewNodes[nd.moveNumber] === nd;
+      const rp = isReviewNode ? studio.reviewPlies[nd.moveNumber - 1] : null;
       tctx.beginPath();
       tctx.arc(x, y, isCur ? 7.5 : 5.5, 0, Math.PI * 2);
       if (isRoot) tctx.fillStyle = "#64748b";
@@ -1498,7 +1672,19 @@
   }
 
   function startCompare() {
-    if (!studio.wsConnected || studio.batchBusy) return;
+    if (!studio.wsConnected) {
+      showToast("引擎尚未连接，请稍候", "warn");
+      return;
+    }
+    if (CFG.mode === "static" && !studio.engineReady) {
+      showToast("浏览器引擎初始化中，请稍候", "warn");
+      return;
+    }
+    if (studio.batchBusy) {
+      showToast("当前已有批量任务正在运行，请先取消或等待完成", "warn");
+      return;
+    }
+    invalidatePendingAi(true);
     studio.batchBusy = true;
     studio.compareRows = [];
     studio.compareReqId = studio.reqSeq++;
@@ -1563,7 +1749,18 @@
   }
 
   function startReview() {
-    if (!studio.wsConnected || studio.batchBusy) return;
+    if (!studio.wsConnected) {
+      showToast("引擎尚未连接，请稍候", "warn");
+      return;
+    }
+    if (CFG.mode === "static" && !studio.engineReady) {
+      showToast("浏览器引擎初始化中，请稍候", "warn");
+      return;
+    }
+    if (studio.batchBusy) {
+      showToast("当前已有批量任务正在运行，请先取消或等待完成", "warn");
+      return;
+    }
     const mainLine = getMainLineNodes();
     studio.reviewNodes = mainLine;
     studio.reviewPlies = [];
@@ -1574,6 +1771,7 @@
       $("review-status").textContent = "当前主分支没有可复盘的手数";
       return;
     }
+    invalidatePendingAi(true);
     studio.batchBusy = true;
     studio.reviewReqId = studio.reqSeq++;
     $("review-status").textContent = "开始整盘复盘...";
@@ -1593,41 +1791,80 @@
   }
 
   // ==================== Board Setup Mode ====================
+  function updateSetupHint() {
+    const el = $("setup-hint");
+    if (!el || !studio.currentNode) return;
+    const st = studio.currentNode.state;
+    const ob = st.board.filter(v => v === BLACK).length;
+    const ow = st.board.filter(v => v === WHITE).length;
+    const rbInit = clampInt($("setup-rb").value, 1, 225, st.init_rb);
+    const rwInit = clampInt($("setup-rw").value, 1, 225, st.init_rw);
+    const rbRem = rbInit - ob;
+    const rwRem = rwInit - ow;
+    const warn = (rbRem < 1 || rwRem < 1) ? " · ⚠ 某方剩余储备不足 1，应用时将自动补足到可落子" : "";
+    el.textContent = `黑: 盘面 ${ob} / 剩余 ${Math.max(0, rbRem)} (初始 ${rbInit})  |  白: 盘面 ${ow} / 剩余 ${Math.max(0, rwRem)} (初始 ${rwInit})${warn}`;
+  }
+
   function enterSetupMode() {
+    if (studio.setupMode) {
+      exitSetupMode();
+      return;
+    }
+    invalidatePendingAi(true);
+    studio.autoPlay = false;
+    $("btn-auto-play").textContent = "AI 自动对弈";
+    $("btn-auto-play").classList.remove("active");
     studio.setupMode = true;
     studio.pendingTap = null;
+    studio.setupBackupState = studio.currentNode.state.clone();
     $("setup-bar").classList.remove("hidden");
+    $("btn-setup-mode").classList.add("active");
     const st = studio.currentNode.state;
     $("setup-size").value = String(st.n);
     $("setup-rb").value = String(st.init_rb);
     $("setup-rw").value = String(st.init_rw);
     $("setup-toplay").value = String(st.to_play);
     stopPondering();
+    updateSetupHint();
     drawBoard();
   }
 
   function exitSetupMode() {
+    if (studio.setupBackupState && studio.currentNode) {
+      studio.currentNode.state = studio.setupBackupState;
+    }
+    studio.setupBackupState = null;
     studio.setupMode = false;
     studio.pendingTap = null;
     $("setup-bar").classList.add("hidden");
+    $("btn-setup-mode").classList.remove("active");
+    renderStatus();
     drawBoard();
-    if (studio.ponderEnabled) startPondering();
+    if (studio.ponderEnabled && !studio.autoPlay) startPondering();
   }
 
   function applySetupMode() {
-    const n = Number($("setup-size").value);
-    const rbInit = Math.max(1, Number($("setup-rb").value || 40));
-    const rwInit = Math.max(1, Number($("setup-rw").value || 40));
-    const toPlay = Number($("setup-toplay").value);
+    const n = clampInt($("setup-size").value, 5, 19, 15);
+    let rbInit = clampInt($("setup-rb").value, 1, 225, 40);
+    let rwInit = clampInt($("setup-rw").value, 1, 225, 40);
+    const toPlay = Number($("setup-toplay").value) === WHITE ? WHITE : BLACK;
     const oldSt = studio.currentNode.state;
-    let board = oldSt.board;
+    let board = oldSt.board.slice();
     if (oldSt.n !== n) {
       board = new Array(n * n).fill(EMPTY);
     }
     const ob = board.filter(v => v === BLACK).length;
     const ow = board.filter(v => v === WHITE).length;
+    if (rbInit < ob + (toPlay === BLACK ? 1 : 0)) {
+      rbInit = Math.min(225, Math.max(ob + (toPlay === BLACK ? 1 : 0), 1));
+      showToast(`黑初始储备已自动提高至 ${rbInit}（需大于盘面黑子数）`, "warn");
+    }
+    if (rwInit < ow + (toPlay === WHITE ? 1 : 0)) {
+      rwInit = Math.min(225, Math.max(ow + (toPlay === WHITE ? 1 : 0), 1));
+      showToast(`白初始储备已自动提高至 ${rwInit}（需大于盘面白子数）`, "warn");
+    }
     const ns = new GameState(n, rbInit, rwInit);
-    ns.board = board.slice();
+    ns.board = board;
     ns.on_board_black = ob;
     ns.on_board_white = ow;
     ns.empty_count = n * n - ob - ow;
@@ -1635,19 +1872,39 @@
     ns.reserve_white = Math.max(0, rwInit - ow);
     ns.to_play = toPlay;
     ns.phase = PHASE_PLACE;
-    ns.last_place_idx = oldSt.n === n ? oldSt.last_place_idx : -1;
-    initTree(ns, "摆子局面");
+    const lp = oldSt.n === n ? oldSt.last_place_idx : -1;
+    ns.last_place_idx = (lp >= 0 && lp < n * n && board[lp] !== EMPTY) ? lp : -1;
+    studio.setupBackupState = null;
     studio.setupMode = false;
     $("setup-bar").classList.add("hidden");
+    $("btn-setup-mode").classList.remove("active");
+    initTree(ns, "摆子局面");
     onPositionChanged({ triggerAi: false, fromUser: false });
   }
 
   // ==================== Loading Replays & Import/Export ====================
   function loadReplayObject(g) {
-    const st = new GameState(Number(g.n || 15), Number(g.rb || 40), Number(g.rw || 40));
+    if (!g || typeof g !== "object") {
+      showToast("棋谱格式无效", "err");
+      return;
+    }
+    const n = clampInt(g.n, 5, 19, 15);
+    const rb = clampInt(g.rb, 1, 225, 40);
+    const rw = clampInt(g.rw, 1, 225, rb);
+    studio.autoPlay = false;
+    $("btn-auto-play").textContent = "AI 自动对弈";
+    $("btn-auto-play").classList.remove("active");
+    if (studio.setupMode) {
+      studio.setupBackupState = null;
+      studio.setupMode = false;
+      $("setup-bar").classList.add("hidden");
+      $("btn-setup-mode").classList.remove("active");
+    }
+    const st = new GameState(n, rb, rw);
     initTree(st, "载入棋谱");
     const moves = Array.isArray(g.moves) ? g.moves : [];
     const rawAnalysis = Array.isArray(g.analysis) ? g.analysis : [];
+    let truncatedAt = -1;
     for (let i = 0; i < moves.length; i++) {
       const cur = studio.currentNode;
       if (cur.state.done) break;
@@ -1680,8 +1937,14 @@
         }
         studio.currentNode = child;
       } catch (e) {
+        truncatedAt = i;
         break;
       }
+    }
+    if (truncatedAt >= 0) {
+      showToast(`棋谱在第 ${truncatedAt + 1} 手包含非法着法，已载入前 ${truncatedAt} 手`, "warn", 4500);
+    } else {
+      showToast(`已载入棋谱：${n}×${n} · ${rb}v${rw} · ${studio.currentNode.moveNumber} 手`, "ok", 2600);
     }
     onPositionChanged({ triggerAi: false, fromUser: false });
   }
@@ -1694,13 +1957,15 @@
       rb: root.state.init_rb,
       rw: root.state.init_rw,
       moves: mainLine.slice(1).map(nd => nd.action),
-      winner: studio.currentNode.state.winner,
+      winner: mainLine[mainLine.length - 1].state.winner,
     };
     const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
+    a.href = url;
     a.download = `capture_gomoku_game_${Date.now()}.json`;
     a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
 
   // ==================== Modals & Event Wiring ====================
@@ -1747,12 +2012,69 @@
   }
 
   function bindEvents() {
+    function startNewGameFromInputs(sizeEl, rbEl, rwEl) {
+      const n = clampInt(sizeEl.value, 5, 19, 15);
+      const rb = clampInt(rbEl.value, 1, 225, 40);
+      const rw = clampInt(rwEl.value, 1, 225, 40);
+      if (studio.setupMode) {
+        studio.setupBackupState = null;
+        studio.setupMode = false;
+        $("setup-bar").classList.add("hidden");
+        $("btn-setup-mode").classList.remove("active");
+      }
+      initTree(new GameState(n, rb, rw), "新对局");
+      closeModals();
+      showToast(`已开新局：${n}×${n} · 黑 ${rb} 子 vs 白 ${rw} 子`, "ok", 2200);
+      onPositionChanged({ triggerAi: true, fromUser: true });
+    }
+
+    function pickLineAt(x, y) {
+      if (!studio.lineHit.length) return null;
+      // Check winrate badge circles first (handles overlapping lines accurately)
+      let bestBadge = null, bestBadgeD = 1e9;
+      for (const lh of studio.lineHit) {
+        const d = Math.hypot(x - lh.mx, y - lh.my);
+        if (d <= lh.rad * 1.45 && d < bestBadgeD) {
+          bestBadgeD = d;
+          bestBadge = lh;
+        }
+      }
+      if (bestBadge) return bestBadge;
+      // Fall back to closest stone along any candidate line
+      let bestStone = null, bestStoneD = studio.cell * 0.48;
+      for (const lh of studio.lineHit) {
+        for (const [rr, cc] of lh.coords) {
+          const [px, py] = boardToPixel(rr, cc, studio.currentNode.state.n);
+          const d = Math.hypot(x - px, y - py);
+          if (d < bestStoneD) {
+            bestStoneD = d;
+            bestStone = lh;
+          }
+        }
+      }
+      return bestStone;
+    }
+
     // Board mouse handling
     canvas.addEventListener("mousemove", ev => {
       const rect = canvas.getBoundingClientRect();
       const scaleX = canvas.width / rect.width, scaleY = canvas.height / rect.height;
       const x = (ev.clientX - rect.left) * scaleX;
       const y = (ev.clientY - rect.top) * scaleY;
+      const node = studio.currentNode;
+      if (node && !node.state.done && node.state.phase === PHASE_CHOOSE_LINE && !studio.setupMode) {
+        const lh = pickLineAt(x, y);
+        if (lh && lh.candidate) {
+          studio.hoverCandidate = lh.candidate;
+          $("pv-hover-tag").textContent = `预览 ${lh.candidate.label}: ${lh.candidate.pv_labels.join(" → ")}`;
+          drawBoard();
+        } else if (studio.hoverCandidate) {
+          studio.hoverCandidate = null;
+          $("pv-hover-tag").textContent = "";
+          drawBoard();
+        }
+        return;
+      }
       let found = null;
       for (const b of studio.bubbleHit) {
         if (Math.hypot(x - b.x, y - b.y) <= b.rad) { found = b; break; }
@@ -1791,6 +2113,10 @@
         if (studio.setupTool === "black") st.board[idx] = BLACK;
         else if (studio.setupTool === "white") st.board[idx] = WHITE;
         else st.board[idx] = EMPTY;
+        st.on_board_black = st.board.filter(v => v === BLACK).length;
+        st.on_board_white = st.board.filter(v => v === WHITE).length;
+        st.empty_count = n * n - st.on_board_black - st.on_board_white;
+        updateSetupHint();
         drawBoard();
         return;
       }
@@ -1798,6 +2124,7 @@
       // On touch devices / phone widths require a second tap to confirm (prevents mis-taps)
       const tapMode = IS_TOUCH || window.innerWidth <= 760;
       const samePending = id => !!(studio.pendingTap && studio.pendingTap.nodeId === node.id && studio.pendingTap.idx === id);
+      const tapVerb = st.phase === PHASE_REMOVE ? "移除" : (st.phase === PHASE_CHOOSE_LINE ? "选线" : "落子");
 
       // Check bubble click first
       for (const b of studio.bubbleHit) {
@@ -1812,29 +2139,39 @@
               studio.pendingTap = { idx: b.idx, nodeId: node.id };
               studio.hoverCandidate = b.candidate;
               const pvTxt = b.candidate.pv_labels && b.candidate.pv_labels.length ? `: ${b.candidate.pv_labels.join(" → ")}` : "";
-              $("pv-hover-tag").textContent = `预览 ${b.candidate.label}${pvTxt} · 再点一次落子`;
+              $("pv-hover-tag").textContent = `预览 ${b.candidate.label}${pvTxt} · 再点一次${tapVerb}`;
               drawBoard();
             }
             return;
           }
+          studio.hoverCandidate = null;
+          $("pv-hover-tag").textContent = "";
           playMoveOnTree(b.idx, { fromUser: true, triggerAi: true });
           return;
         }
       }
 
-      // Choose-line click
+      // Choose-line click (badge hit first, supports touch two-tap)
       if (!st.done && st.phase === PHASE_CHOOSE_LINE && st.last_place_idx >= 0) {
-        const nn = n * n;
-        for (let li = 0; li < NUM_LINE_ACTIONS; li++) {
-          if (!((st.candidate_lines_mask >> li) & 1)) continue;
-          const coords = lineCoordsFor(nn + li, n, PHASE_CHOOSE_LINE, st.last_place_idx);
-          if (!coords) continue;
-          for (const [rr, cc] of coords) {
-            const [px, py] = boardToPixel(rr, cc, n);
-            if (Math.hypot(x - px, y - py) <= studio.cell * 0.48) {
-              playMoveOnTree(nn + li, { fromUser: true, triggerAi: true });
-              return;
+        const lh = pickLineAt(x, y);
+        if (lh) {
+          if (tapMode) {
+            if (samePending(lh.action)) {
+              studio.pendingTap = null;
+              studio.hoverCandidate = null;
+              $("pv-hover-tag").textContent = "";
+              playMoveOnTree(lh.action, { fromUser: true, triggerAi: true });
+            } else {
+              studio.pendingTap = { idx: lh.action, nodeId: node.id };
+              studio.hoverCandidate = lh.candidate || null;
+              const lbl = actionLabel(lh.action, n, PHASE_CHOOSE_LINE, st.last_place_idx);
+              $("pv-hover-tag").textContent = `已选 ${lbl} · 再点一次选线`;
+              drawBoard();
             }
+          } else {
+            studio.hoverCandidate = null;
+            $("pv-hover-tag").textContent = "";
+            playMoveOnTree(lh.action, { fromUser: true, triggerAi: true });
           }
         }
         return;
@@ -1852,13 +2189,13 @@
           } else if (!st.legalActions().includes(idx)) {
             studio.pendingTap = null;
             studio.hoverCandidate = null;
-            $("pv-hover-tag").textContent = "此处不可落子";
+            $("pv-hover-tag").textContent = st.phase === PHASE_REMOVE ? "此处不可移除" : "此处不可落子";
             drawBoard();
           } else {
             studio.pendingTap = { idx, nodeId: node.id };
             studio.hoverCandidate = null;
             const label = actionLabel(idx, n, st.phase, st.last_place_idx);
-            $("pv-hover-tag").textContent = `已选 ${label} · 再点一次落子`;
+            $("pv-hover-tag").textContent = `已选 ${label} · 再点一次${tapVerb}`;
             drawBoard();
           }
           return;
@@ -1907,6 +2244,7 @@
     };
     $("btn-undo").onclick = undoMove;
     $("btn-swap").onclick = () => {
+      invalidatePendingAi(true);
       const b = $("black-select").value, w = $("white-select").value;
       $("black-select").value = w;
       $("white-select").value = b;
@@ -1914,6 +2252,11 @@
       $("black-sims").value = ws;
       $("white-sims").value = bs;
       renderStatus();
+      if (studio.autoPlay) {
+        scheduleAiIfNeeded();
+      } else if (studio.ponderEnabled && !studio.setupMode) {
+        startPondering();
+      }
     };
 
     $("btn-auto-play").onclick = () => {
@@ -1921,16 +2264,22 @@
       $("btn-auto-play").textContent = studio.autoPlay ? "暂停自动对弈" : "AI 自动对弈";
       $("btn-auto-play").classList.toggle("active", studio.autoPlay);
       if (studio.autoPlay) scheduleAiIfNeeded();
-      else clearTimeout(studio.aiTimer);
+      else {
+        invalidatePendingAi(true);
+        if (studio.ponderEnabled && !studio.setupMode) startPondering();
+      }
     };
 
     $("btn-ai-step").onclick = () => {
       const node = studio.currentNode;
-      if (!node || node.state.done || studio.batchBusy) return;
+      if (!node || node.state.done || studio.batchBusy || studio.aiBusy || studio.setupMode) return;
+      if (!studio.wsConnected || (CFG.mode === "static" && !studio.engineReady)) {
+        showToast("引擎尚未就绪，请稍候", "warn");
+        return;
+      }
       const spec = getSideSpec(node.state.to_play);
       if (spec.id === "human") {
         spec.id = $("engine-select").value || "lv10";
-        spec.sims = 128;
       }
       requestAiMove(spec);
     };
@@ -1943,10 +2292,23 @@
       else stopPondering();
     };
 
-    $("engine-select").onchange = () => { renderStatus(); if (studio.ponderEnabled && !studio.autoPlay) startPondering(); };
+    $("engine-select").onchange = () => {
+      renderStatus();
+      const cur = studio.currentNode;
+      const curAn = cur && cur.analysis && cur.analysis.model_id === $("engine-select").value ? cur.analysis : null;
+      renderAnalysisPanel(curAn);
+      drawBoard();
+      if (studio.ponderEnabled && !studio.autoPlay) startPondering();
+    };
     $("engine-max-visits").onchange = () => { if (studio.ponderEnabled && !studio.autoPlay) startPondering(); };
-    $("black-select").onchange = renderStatus;
-    $("white-select").onchange = renderStatus;
+    const onRoleChange = () => {
+      invalidatePendingAi(true);
+      renderStatus();
+      if (studio.autoPlay) scheduleAiIfNeeded();
+      else if (studio.ponderEnabled && !studio.setupMode) startPondering();
+    };
+    $("black-select").onchange = onRoleChange;
+    $("white-select").onchange = onRoleChange;
 
     // Overlay toggles
     $("chk-candidates").onchange = e => { studio.showCandidates = e.target.checked; drawBoard(); };
@@ -1970,6 +2332,7 @@
       if (idx > 0) {
         sibs.splice(idx, 1);
         sibs.unshift(cur);
+        clearReviewState();
         drawTree();
         drawChart();
       }
@@ -1989,38 +2352,85 @@
       }
       studio.nodes = studio.nodes.filter(nd => !toRemove.has(nd.id));
       studio.nodeById = new Map(studio.nodes.map(nd => [nd.id, nd]));
+      clearReviewState();
       jumpToNode(p);
     };
+
+    // Quick inline new-game / initial-stone-count config
+    $("btn-quick-new").onclick = () => startNewGameFromInputs($("quick-size"), $("quick-rb"), $("quick-rw"));
+    [$("quick-rb"), $("quick-rw")].forEach(inp => {
+      inp.addEventListener("keydown", ev => {
+        if (ev.key === "Enter") startNewGameFromInputs($("quick-size"), $("quick-rb"), $("quick-rw"));
+      });
+    });
+    [$("new-rb"), $("new-rw")].forEach(inp => {
+      inp.addEventListener("keydown", ev => {
+        if (ev.key === "Enter") startNewGameFromInputs($("new-size"), $("new-rb"), $("new-rw"));
+      });
+    });
+    document.querySelectorAll(".btn-preset").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const [n, rb, rw] = btn.dataset.preset.split(",").map(Number);
+        syncNewGameInputs(n, rb, rw);
+      });
+    });
+    document.querySelectorAll(".btn-modal-preset").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const [n, rb, rw] = btn.dataset.preset.split(",").map(Number);
+        $("new-size").value = String(n);
+        $("new-rb").value = String(rb);
+        $("new-rw").value = String(rw);
+      });
+    });
 
     // Setup mode
     $("btn-setup-mode").onclick = enterSetupMode;
     $("setup-tool-black").onclick = () => setSetupTool("black");
     $("setup-tool-white").onclick = () => setSetupTool("white");
     $("setup-tool-erase").onclick = () => setSetupTool("erase");
+    $("setup-size").onchange = () => {
+      if (!studio.setupMode || !studio.currentNode) return;
+      const n = clampInt($("setup-size").value, 5, 19, 15);
+      const st = studio.currentNode.state;
+      if (st.n !== n) {
+        const rb = clampInt($("setup-rb").value, 1, 225, st.init_rb);
+        const rw = clampInt($("setup-rw").value, 1, 225, st.init_rw);
+        studio.currentNode.state = new GameState(n, rb, rw);
+      }
+      updateSetupHint();
+      drawBoard();
+    };
+    $("setup-rb").oninput = updateSetupHint;
+    $("setup-rw").oninput = updateSetupHint;
     $("setup-apply").onclick = applySetupMode;
     $("setup-cancel").onclick = exitSetupMode;
 
     // Modals
-    $("btn-new-game").onclick = () => openModal("modal-new");
-    $("new-start-btn").onclick = () => {
-      const n = Number($("new-size").value || 15);
-      const rb = Number($("new-rb").value || 40);
-      const rw = Number($("new-rw").value || 40);
-      initTree(new GameState(n, rb, rw), "新对局");
-      closeModals();
-      onPositionChanged({ triggerAi: true, fromUser: true });
+    $("btn-new-game").onclick = () => {
+      const rootSt = studio.nodes[0] ? studio.nodes[0].state : studio.currentNode.state;
+      $("new-size").value = String(rootSt.n);
+      $("new-rb").value = String(rootSt.init_rb);
+      $("new-rw").value = String(rootSt.init_rw);
+      openModal("modal-new");
     };
+    $("new-start-btn").onclick = () => startNewGameFromInputs($("new-size"), $("new-rb"), $("new-rw"));
 
     $("btn-compare").onclick = () => { openModal("modal-compare"); renderCompareTableAndChart(); };
     $("compare-run-btn").onclick = startCompare;
     $("compare-cancel-btn").onclick = () => {
-      if (studio.compareReqId) wsSend({ type: "cancel_job" });
+      if (studio.compareReqId && studio.batchBusy) {
+        $("compare-status").textContent = "正在取消...";
+        wsSend({ type: "cancel_job" });
+      }
     };
 
     $("btn-review").onclick = () => { openModal("modal-review"); };
     $("review-run-btn").onclick = startReview;
     $("review-cancel-btn").onclick = () => {
-      if (studio.reviewReqId) wsSend({ type: "cancel_job" });
+      if (studio.reviewReqId && studio.batchBusy) {
+        $("review-status").textContent = "正在取消...";
+        wsSend({ type: "cancel_job" });
+      }
     };
 
     $("btn-replays").onclick = async () => {
@@ -2079,8 +2489,15 @@
       reader.onload = () => {
         try {
           const g = JSON.parse(String(reader.result));
-          if (g && g.moves) loadReplayObject(g);
-        } catch (err) { console.error(err); }
+          if (g && Array.isArray(g.moves)) {
+            loadReplayObject(g);
+          } else {
+            showToast("导入失败：JSON 缺少 moves 数组", "err");
+          }
+        } catch (err) {
+          showToast(`导入失败：无法解析 JSON (${err.message})`, "err");
+          console.error(err);
+        }
       };
       reader.readAsText(f);
       ev.target.value = "";
@@ -2094,7 +2511,13 @@
     // Keyboard shortcuts (LizzieYzy style)
     window.addEventListener("keydown", ev => {
       if (ev.target && ["INPUT", "SELECT", "TEXTAREA"].includes(ev.target.tagName)) return;
-      if (ev.key === "Escape") { closeModals(); return; }
+      const modalOpen = !$("modal-backdrop").classList.contains("hidden");
+      if (ev.key === "Escape") {
+        if (modalOpen) closeModals();
+        else if (studio.setupMode) exitSetupMode();
+        return;
+      }
+      if (modalOpen) return;
       if (ev.key === "ArrowLeft") { ev.preventDefault(); navigateStep(-1); }
       else if (ev.key === "ArrowRight") { ev.preventDefault(); navigateStep(1); }
       else if (ev.key === "ArrowUp") { ev.preventDefault(); navigateSibling(-1); }

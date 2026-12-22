@@ -103,19 +103,21 @@ def state_to_dict(st: CaptureGomokuState) -> Dict[str, Any]:
 
 
 def state_from_dict(d: Dict[str, Any]) -> CaptureGomokuState:
-    st = CaptureGomokuState(
-        int(d["n"]),
-        int(d.get("init_rb", 40)),
-        int(d.get("init_rw", 40)),
-    )
-    st.board = [int(x) for x in d["board"]]
+    n = max(5, min(19, int(d["n"])))
+    rb = max(1, min(225, int(d.get("init_rb", 40))))
+    rw = max(1, min(225, int(d.get("init_rw", rb))))
+    st = CaptureGomokuState(n, rb, rw)
+    board = [int(x) for x in d["board"]]
+    if len(board) != n * n:
+        raise ValueError(f"Expected board length {n * n}, got {len(board)}")
+    st.board = board
     st.to_play = int(d.get("to_play", BLACK))
     st.phase = int(d.get("phase", PHASE_PLACE))
     st.reserve_black = int(d.get("reserve_black", st.init_reserve_black))
     st.reserve_white = int(d.get("reserve_white", st.init_reserve_white))
-    st.on_board_black = int(d.get("on_board_black", 0))
-    st.on_board_white = int(d.get("on_board_white", 0))
-    st.empty_count = int(d.get("empty_count", st.board.count(EMPTY)))
+    st.on_board_black = int(d["on_board_black"]) if "on_board_black" in d and d["on_board_black"] is not None else st.board.count(BLACK)
+    st.on_board_white = int(d["on_board_white"]) if "on_board_white" in d and d["on_board_white"] is not None else st.board.count(WHITE)
+    st.empty_count = int(d["empty_count"]) if "empty_count" in d and d["empty_count"] is not None else st.board.count(EMPTY)
     st.last_place_idx = int(d.get("last_place_idx", -1))
     st.candidate_lines_mask = int(d.get("candidate_lines_mask", 0))
     st.is_bonus_move = bool(d.get("is_bonus_move", False))
@@ -132,6 +134,8 @@ def state_from_dict(d: Dict[str, Any]) -> CaptureGomokuState:
 def _states_equal(a: CaptureGomokuState, b: CaptureGomokuState) -> bool:
     return (
         a.n == b.n
+        and a.init_reserve_black == b.init_reserve_black
+        and a.init_reserve_white == b.init_reserve_white
         and a.board == b.board
         and a.to_play == b.to_play
         and a.phase == b.phase
@@ -139,7 +143,10 @@ def _states_equal(a: CaptureGomokuState, b: CaptureGomokuState) -> bool:
         and a.reserve_white == b.reserve_white
         and a.last_place_idx == b.last_place_idx
         and a.candidate_lines_mask == b.candidate_lines_mask
+        and a.is_bonus_move == b.is_bonus_move
+        and a.chain_length == b.chain_length
         and a.done == b.done
+        and a.winner == b.winner
     )
 
 
@@ -570,14 +577,21 @@ class LiveMCTSEngine:
         evals_per_sec = round(self._eval_count / elapsed, 1) if self._eval_count > 0 else 0.0
 
         # Convert raw root diagnostics to Black's perspective
-        root_win_black = root.raw_win_cur if st.to_play == BLACK else 1.0 - root.raw_win_cur
-        root_diff_black = root.pred_diff_cur * float(st.to_play)
-        root_val = root.value_sum / root.visits if root.visits > 0 else (2.0 * root.raw_win_cur - 1.0)
-        root_val_black = root_val if st.to_play == BLACK else -root_val
+        if st.done:
+            term_wb = 1.0 if st.winner == BLACK else (0.0 if st.winner == WHITE else 0.5)
+            root_win_black = term_wb
+            root_val_black = 2.0 * term_wb - 1.0
+            root_diff_black = float(st.reserve_black - st.reserve_white)
+            root_q_cur = 0.0 if st.winner == EMPTY else (1.0 if st.winner == st.to_play else -1.0)
+        else:
+            root_win_black = root.raw_win_cur if st.to_play == BLACK else 1.0 - root.raw_win_cur
+            root_diff_black = root.pred_diff_cur * float(st.to_play)
+            root_val = root.value_sum / root.visits if root.visits > 0 else (2.0 * root.raw_win_cur - 1.0)
+            root_val_black = root_val if st.to_play == BLACK else -root_val
+            root_q_cur = root_val  # node value_sum is in node.to_play perspective
 
         # Root value in current-player perspective (for move winrate_loss calculation)
         root_visits = root.visits
-        root_q_cur = root_val  # node value_sum is in node.to_play perspective
 
         # Root priors from raw policy
         raw_policy_grid: Optional[List[List[float]]] = None
@@ -717,7 +731,7 @@ class LiveMCTSEngine:
             }
 
         self.set_position(state, model_id, score_utility_weight=score_utility_weight)
-        while self.root is not None and self.root.visits < int(num_sims):
+        while self.root is not None and not self.root.state.done and self.root.visits < int(num_sims):
             self.step_batch(batch_size=self.batch_size)
         snap = self.snapshot(top_k=10)
         if not snap["candidates"]:
@@ -846,8 +860,12 @@ class LiveMCTSEngine:
             if not st.done:
                 self.model_id = None
                 self.set_position(st, model_id)
-                while self.root is not None and self.root.visits < int(sims_per_move):
+                while self.root is not None and not self.root.state.done and self.root.visits < int(sims_per_move):
+                    if cancel_flag is not None and cancel_flag.is_set():
+                        break
                     self.step_batch(batch_size=self.batch_size)
+                if cancel_flag is not None and cancel_flag.is_set():
+                    break
                 snap = self.snapshot(top_k=3, include_heatmaps=False)
                 win_black = snap["mcts_win_black"]
                 raw_win_black = snap["raw_win_black"]
@@ -864,9 +882,10 @@ class LiveMCTSEngine:
                 ]
                 best_cand = snap["candidates"][0] if snap["candidates"] else None
             else:
-                win_black = 0.5
-                raw_win_black = 0.5
-                pred_diff_black = float((st.reserve_black - st.reserve_white))
+                term_wb = 1.0 if st.winner == BLACK else (0.0 if st.winner == WHITE else 0.5)
+                win_black = term_wb
+                raw_win_black = term_wb
+                pred_diff_black = float(st.reserve_black - st.reserve_white)
                 cands = []
                 best_cand = None
 
@@ -908,5 +927,8 @@ class LiveMCTSEngine:
             if progress_cb is not None:
                 progress_cb(ply + 1, total, entry)
             if ply < len(moves) and not st.done:
-                st.step(int(moves[ply]))
+                try:
+                    st.step(int(moves[ply]))
+                except Exception:
+                    break
         return plies

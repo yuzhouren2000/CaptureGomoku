@@ -36,6 +36,37 @@
       <!-- LEFT DOCK: Match Setup & Controls -->
       <aside class="dock-left">
         <section class="card">
+          <div class="card-title">开局设置 (棋盘 / 初始子数)</div>
+          <div class="config-grid">
+            <label class="cfg-field">棋盘
+              <select id="quick-size" class="sel">
+                <option value="7">7×7</option>
+                <option value="9">9×9</option>
+                <option value="11">11×11</option>
+                <option value="13">13×13</option>
+                <option value="15" selected>15×15</option>
+              </select>
+            </label>
+            <label class="cfg-field">黑子
+              <input id="quick-rb" type="number" class="num-input" min="1" max="225" step="1" value="40" />
+            </label>
+            <label class="cfg-field">白子
+              <input id="quick-rw" type="number" class="num-input" min="1" max="225" step="1" value="40" />
+            </label>
+          </div>
+          <div class="preset-row">
+            <button type="button" class="btn btn-sm btn-preset" data-preset="15,40,40">15路 40v40</button>
+            <button type="button" class="btn btn-sm btn-preset" data-preset="11,25,25">11路 25v25</button>
+            <button type="button" class="btn btn-sm btn-preset" data-preset="9,20,20">9路 20v20</button>
+            <button type="button" class="btn btn-sm btn-preset" data-preset="7,15,15">7路 15v15</button>
+          </div>
+          <div class="btn-row">
+            <button id="btn-quick-new" class="btn btn-sm btn-primary">应用开局并重开</button>
+          </div>
+          <div class="hint-text">支持 1–225 子（可设不等子让子，推荐 10–60 与训练分布一致）。</div>
+        </section>
+
+        <section class="card">
           <div class="card-title">对弈设置 (黑 / 白可选任意模型或人)</div>
           <div class="player-config black-config">
             <label class="field-label"><span class="dot black"></span> 黑方 (先手)</label>
@@ -175,8 +206,8 @@
                   <option value="15" selected>15×15</option>
                 </select>
               </label>
-              <label>黑初始储备 <input id="setup-rb" type="number" min="1" max="120" value="40" class="num-input" /></label>
-              <label>白初始储备 <input id="setup-rw" type="number" min="1" max="120" value="40" class="num-input" /></label>
+              <label>黑初始储备 <input id="setup-rb" type="number" min="1" max="225" step="1" value="40" class="num-input" /></label>
+              <label>白初始储备 <input id="setup-rw" type="number" min="1" max="225" step="1" value="40" class="num-input" /></label>
               <label>轮到
                 <select id="setup-toplay" class="sel sel-sm">
                   <option value="1">黑方</option>
@@ -186,6 +217,7 @@
               <button id="setup-apply" class="btn btn-sm btn-primary">应用并分析</button>
               <button id="setup-cancel" class="btn btn-sm">取消</button>
             </div>
+            <div id="setup-hint" class="setup-hint"></div>
           </div>
         </div>
       </section>
@@ -271,22 +303,32 @@
         <h2>新建对局</h2>
         <button class="modal-close" data-close>×</button>
       </div>
-      <div class="modal-body form-grid">
-        <label>棋盘尺寸
-          <select id="new-size" class="sel">
-            <option value="7">7×7</option>
-            <option value="9">9×9</option>
-            <option value="11">11×11</option>
-            <option value="13">13×13</option>
-            <option value="15" selected>15×15</option>
-          </select>
-        </label>
-        <label>黑初始储备
-          <input id="new-rb" type="number" class="num-input" min="1" max="120" value="40" />
-        </label>
-        <label>白初始储备
-          <input id="new-rw" type="number" class="num-input" min="1" max="120" value="40" />
-        </label>
+      <div class="modal-body">
+        <div class="form-grid">
+          <label>棋盘尺寸
+            <select id="new-size" class="sel">
+              <option value="7">7×7</option>
+              <option value="9">9×9</option>
+              <option value="11">11×11</option>
+              <option value="13">13×13</option>
+              <option value="15" selected>15×15</option>
+            </select>
+          </label>
+          <label>黑初始储备
+            <input id="new-rb" type="number" class="num-input" min="1" max="225" step="1" value="40" />
+          </label>
+          <label>白初始储备
+            <input id="new-rw" type="number" class="num-input" min="1" max="225" step="1" value="40" />
+          </label>
+        </div>
+        <div class="preset-row" style="margin-top:10px;">
+          <button type="button" class="btn btn-sm btn-modal-preset" data-preset="15,40,40">15×15 · 40v40</button>
+          <button type="button" class="btn btn-sm btn-modal-preset" data-preset="15,30,30">15×15 · 30v30</button>
+          <button type="button" class="btn btn-sm btn-modal-preset" data-preset="11,25,25">11×11 · 25v25</button>
+          <button type="button" class="btn btn-sm btn-modal-preset" data-preset="9,20,20">9×9 · 20v20</button>
+          <button type="button" class="btn btn-sm btn-modal-preset" data-preset="7,15,15">7×7 · 15v15</button>
+        </div>
+        <div class="hint-text" style="margin-top:8px;">支持 1–225 子（可设不等子让子，例如 45v30；推荐 10–60 与训练分布一致）。</div>
       </div>
       <div class="modal-foot">
         <button id="new-start-btn" class="btn btn-primary">开始对局</button>
@@ -410,6 +452,9 @@
       </div>
     </div>
   </div>
+
+  <!-- Toast notifications -->
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
   <!-- Import file input -->
   <input type="file" id="import-file" accept=".json" class="hidden" />
