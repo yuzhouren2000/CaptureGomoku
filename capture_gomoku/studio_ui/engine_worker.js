@@ -1425,6 +1425,9 @@
       this.ready = false;
       this.preferredBackend = "auto";
       this.adapterInfo = null;
+      this.webgpuVerified = false;
+      this.webgpuFallbackReason = null;
+      this.webgpuSelfTestDiff = null;
     }
 
     _serialized(fn) {
@@ -1461,6 +1464,9 @@
         this.currentBackend = "wasm";
       } else {
         this.webgpuDisabled = false;
+        this.webgpuVerified = false;
+        this.webgpuFallbackReason = null;
+        this.webgpuSelfTestDiff = null;
         await this._probeBackend();
       }
       this.post({
@@ -1468,6 +1474,8 @@
         backend: this.currentBackend,
         webgpu: this.currentBackend === "webgpu",
         adapter_info: this.adapterInfo,
+        fallback_reason: this.webgpuFallbackReason,
+        self_test_diff: this.webgpuSelfTestDiff,
       });
     }
 
@@ -1606,6 +1614,63 @@
       });
     }
 
+    async _selfTestWebGpu(gpuSession, buf) {
+      // Compare WebGPU vs WASM CPU on a deterministic b=2, n=15 batch (catches silent mobile GPU corruption)
+      const ort = this.ort;
+      const b = 2, n = 15, hw = n * n;
+      const rng = makeRng(20261223);
+      const sp = new Float32Array(b * NUM_SPATIAL_CHANNELS * hw);
+      const gf = new Float32Array(b * NUM_GLOBAL_FEATURES);
+      const lp = new Int32Array([-1, 112]);
+      for (let i = 0; i < sp.length; i++) sp[i] = rng() < 0.12 ? 1.0 : 0.0;
+      for (let i = 0; i < gf.length; i++) gf[i] = (rng() - 0.5) * 1.2;
+
+      const feeds = {
+        spatial: new ort.Tensor("float32", sp, [b, NUM_SPATIAL_CHANNELS, n, n]),
+        global_feats: new ort.Tensor("float32", gf, [b, NUM_GLOBAL_FEATURES]),
+        last_place_idx: new ort.Tensor("int32", lp, [b]),
+      };
+      const wasmSession = await this._createSession(buf, "wasm");
+      let gOut, wOut;
+      try {
+        gOut = await this._serialized(() => gpuSession.run(feeds));
+        wOut = await this._serialized(() => wasmSession.run(feeds));
+      } catch (e) {
+        try { if (wasmSession && typeof wasmSession.release === "function") await this._serialized(() => wasmSession.release()); } catch (_) {}
+        return { ok: false, reason: `self-test error: ${e && e.message ? e.message : String(e)}`, maxDiff: Infinity, wasmSession: null };
+      }
+
+      const keys = ["place_logits", "remove_logits", "line_logits", "value_logit", "aux_pred"];
+      let maxDiff = 0.0;
+      let badKey = null;
+      for (const k of keys) {
+        const ga = gOut[k] && gOut[k].data;
+        const wa = wOut[k] && wOut[k].data;
+        if (!ga || !wa || ga.length !== wa.length) {
+          badKey = k; maxDiff = Infinity; break;
+        }
+        for (let i = 0; i < ga.length; i++) {
+          const gv = ga[i], wv = wa[i];
+          if (!Number.isFinite(gv) || !Number.isFinite(wv)) {
+            badKey = k; maxDiff = Infinity; break;
+          }
+          const d = Math.abs(gv - wv);
+          if (d > maxDiff) { maxDiff = d; badKey = k; }
+        }
+        if (!Number.isFinite(maxDiff)) break;
+      }
+      if (Number.isFinite(maxDiff) && maxDiff <= 0.05) {
+        try { if (wasmSession && typeof wasmSession.release === "function") await this._serialized(() => wasmSession.release()); } catch (_) {}
+        return { ok: true, reason: null, maxDiff, wasmSession: null };
+      }
+      return {
+        ok: false,
+        reason: `WebGPU 数值与 CPU 不一致 (${badKey || "logits"} maxDiff=${Number.isFinite(maxDiff) ? maxDiff.toFixed(4) : "NaN/Inf"})`,
+        maxDiff,
+        wasmSession,
+      };
+    }
+
     async getSession(modelId) {
       if (this.sessions.has(modelId)) {
         const entry = this.sessions.get(modelId);
@@ -1624,11 +1689,52 @@
         let session = null;
         try {
           session = await this._createSession(buf, backend);
+          if (backend === "webgpu" && !this.webgpuVerified) {
+            const st = await this._selfTestWebGpu(session, buf);
+            this.webgpuSelfTestDiff = Number.isFinite(st.maxDiff) ? Math.round(st.maxDiff * 100000) / 100000 : -1;
+            if (st.ok) {
+              this.webgpuVerified = true;
+              this.post({
+                type: "engine_status",
+                backend: "webgpu",
+                webgpu: true,
+                adapter_info: this.adapterInfo,
+                self_test_diff: this.webgpuSelfTestDiff,
+              });
+            } else if (this.preferredBackend !== "webgpu") {
+              try { if (session && typeof session.release === "function") await this._serialized(() => session.release()); } catch (_) {}
+              this.webgpuDisabled = true;
+              this.currentBackend = "wasm";
+              this.webgpuFallbackReason = st.reason;
+              session = st.wasmSession || await this._createSession(buf, "wasm");
+              backend = "wasm";
+              this.post({
+                type: "engine_status",
+                backend: "wasm",
+                webgpu: false,
+                fallback_reason: st.reason,
+                adapter_info: this.adapterInfo,
+                self_test_diff: this.webgpuSelfTestDiff,
+              });
+            } else {
+              // User explicitly forced WebGPU: keep it, but warn clearly
+              try { if (st.wasmSession && typeof st.wasmSession.release === "function") await this._serialized(() => st.wasmSession.release()); } catch (_) {}
+              this.post({
+                type: "engine_status",
+                backend: "webgpu",
+                webgpu: true,
+                fallback_reason: `${st.reason}（已按你的选择保留 WebGPU）`,
+                adapter_info: this.adapterInfo,
+                self_test_diff: this.webgpuSelfTestDiff,
+              });
+            }
+          }
         } catch (e) {
           if (backend === "webgpu") {
             this.webgpuDisabled = true;
             this.currentBackend = "wasm";
-            this.post({ type: "engine_status", backend: "wasm", webgpu: false, fallback_reason: String(e) });
+            this.webgpuFallbackReason = String(e);
+            this.post({ type: "engine_status", backend: "wasm", webgpu: false, fallback_reason: String(e), adapter_info: this.adapterInfo });
             session = await this._createSession(buf, "wasm");
             backend = "wasm";
           } else {
