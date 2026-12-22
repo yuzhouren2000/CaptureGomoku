@@ -1069,8 +1069,8 @@
       for (let i = 0; i < Math.min(children.length, topK); i++) {
         const ch = children[i];
         const vc = ch.visits;
-        const childVal = vc > 0 ? (ch.value_sum / vc) : (2.0 * ch.raw_win_cur - 1.0);
-        const moverVal = ch.to_play === st.to_play ? childVal : -childVal;
+        // ch.value_sum is accumulated in parent (st.to_play) perspective during backprop
+        const moverVal = vc > 0 ? (ch.value_sum / vc) : (2.0 * ch.raw_win_cur - 1.0);
         const moverWinrate = 0.5 * (moverVal + 1.0);
         const winrateBlack = st.to_play === BLACK ? moverWinrate : (1.0 - moverWinrate);
         const winrateLoss = Math.max(0.0, rootQCur - moverVal) * 0.5;
