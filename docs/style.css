@@ -655,3 +655,46 @@ th {
   table { font-size: 12px; }
   th, td { padding: 6px 6px; }
 }
+
+/* Pure C++17 Non-NN Engine Dashboard Panel */
+.non-nn-section {
+  margin-bottom: 18px;
+}
+.non-nn-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.non-nn-header-actions a.btn-secondary {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+.non-nn-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+  margin-top: 12px;
+}
+.non-nn-arch-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+.non-nn-tag {
+  font-size: 12px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(96, 165, 250, 0.12);
+  border: 1px solid rgba(96, 165, 250, 0.28);
+  color: #cbd5e1;
+}
+.non-nn-latest-row {
+  background: rgba(52, 211, 153, 0.08);
+}
+.non-nn-latest-row td:first-child {
+  font-weight: 700;
+  color: #34d399;
+}

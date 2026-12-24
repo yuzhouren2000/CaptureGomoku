@@ -51,6 +51,10 @@ def populate_site(site_dir: Path, data_dir: Path | None = None) -> None:
     shutil.copy2(DOCS_DIR / "index.html", site_dir / "index.html")
     shutil.copy2(DOCS_DIR / "app.js", site_dir / "app.js")
     shutil.copy2(DOCS_DIR / "style.css", site_dir / "style.css")
+    non_nn_json = DOCS_DIR / "data" / "non_nn_engine.json"
+    if non_nn_json.exists():
+        (site_dir / "data").mkdir(parents=True, exist_ok=True)
+        shutil.copy2(non_nn_json, site_dir / "data" / "non_nn_engine.json")
     nojekyll = DOCS_DIR / ".nojekyll"
     if nojekyll.exists():
         shutil.copy2(nojekyll, site_dir / ".nojekyll")

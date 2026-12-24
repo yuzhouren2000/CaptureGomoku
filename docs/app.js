@@ -1108,13 +1108,78 @@
     }, ms);
   }
 
+
+  function renderNonNnEngine(data) {
+    const sec = document.getElementById("non-nn-section");
+    if (!sec) return;
+    if (!data || !data.latest) {
+      sec.style.display = "none";
+      return;
+    }
+    sec.style.display = "";
+    const L = data.latest;
+    const pill = document.getElementById("non-nn-ver-pill");
+    if (pill) pill.textContent = `${L.version} · 0 NN · ≤${L.time_budget_ms}ms`;
+    const codeLink = document.getElementById("non-nn-code-link");
+    if (codeLink && L.repo_url) codeLink.href = L.repo_url;
+    const repLink = document.getElementById("non-nn-report-link");
+    if (repLink && L.report_url) repLink.href = L.report_url;
+
+    const kpis = document.getElementById("non-nn-kpis");
+    if (kpis) {
+      kpis.innerHTML = `
+        <div class="kpi-card">
+          <div class="kpi-label">最新版本 / 实时耗时上限</div>
+          <div class="kpi-value accent-green">${L.version} · ${L.max_move_ms}ms</div>
+          <div class="kpi-sub">纯 C++17 零神经网络 · 预算 ${L.time_budget_ms}ms/步 · ${L.updated_at}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">9×9 对阵 Lv.10 @ 64po</div>
+          <div class="kpi-value accent-blue">${L.score_9x9_64po}</div>
+          <div class="kpi-sub">${L.score_9x9_combined} · 8po 峰值 ${L.score_8po_peak}</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">区块验证精度 (Value / Policy)</div>
+          <div class="kpi-value accent-amber">Sign ${L.val_sign_acc}%</div>
+          <div class="kpi-sub">15×15 R²=${L.val_r2_15x15} · Place Top-5=${L.place_top5}% · Rem Top-5=${L.remove_top5}%</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">双线程搜索吞吐 (节点/步)</div>
+          <div class="kpi-value">${L.nodes_9x9}</div>
+          <div class="kpi-sub">9×9: ${L.nodes_9x9} · 15×15: ${L.nodes_15x15}</div>
+        </div>
+      `;
+    }
+
+    const tags = document.getElementById("non-nn-tags");
+    if (tags && Array.isArray(L.highlights)) {
+      tags.innerHTML = L.highlights.map(h => `<span class="non-nn-tag">${h}</span>`).join("");
+    }
+
+    const tbody = document.querySelector("#non-nn-table tbody");
+    if (tbody && Array.isArray(data.versions)) {
+      tbody.innerHTML = data.versions.map(v => `
+        <tr class="${v.is_latest ? "non-nn-latest-row" : ""}">
+          <td>${v.version}${v.is_latest ? " (Latest)" : ""}</td>
+          <td>${v.arch}</td>
+          <td>${v.vs_8po}</td>
+          <td>${v.vs_64po_9x9}</td>
+          <td>${v.vs_64po_15x15}</td>
+          <td>${v.max_ms}</td>
+          <td>${v.nodes}</td>
+        </tr>
+      `).join("");
+    }
+  }
+
   async function refreshAll() {
-    const [summary, metrics, openingKomi, komiStats, games] = await Promise.all([
+    const [summary, metrics, openingKomi, komiStats, games, nonNnData] = await Promise.all([
       fetchJson("data/summary.json", null),
       fetchJson("data/metrics.json", []),
       fetchJson("data/opening_komi.json", []),
       fetchJson("data/komi_stats.json", null),
       fetchJson("data/games.json", []),
+      fetchJson("data/non_nn_engine.json", null),
     ]);
 
     latestOpeningKomi = openingKomi || [];
@@ -1123,6 +1188,7 @@
     renderKpis(summary, latestMetrics);
     renderCharts(latestMetrics);
     renderKomiTables(latestOpeningKomi, latestKomiStats, latestMetrics);
+    renderNonNnEngine(nonNnData);
 
     if (Array.isArray(games) && games.length) {
       const key = g => JSON.stringify([g.iteration, g.n, g.rb, g.rw, g.moves]);
@@ -1166,6 +1232,7 @@
       statsViewMode = btn.dataset.statsMode;
       document.querySelectorAll("[data-stats-mode]").forEach(b => b.classList.toggle("active", b === btn));
       renderKomiTables(latestOpeningKomi, latestKomiStats, latestMetrics);
+    renderNonNnEngine(nonNnData);
     });
   });
 
