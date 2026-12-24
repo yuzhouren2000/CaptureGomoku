@@ -167,6 +167,40 @@
       </div>
     </section>
 
+    <section class="panel non-nn-section" id="non-nn-section">
+      <div class="panel-header">
+        <div>
+          <h2>纯 C++17 无神经网络引擎看板</h2>
+          <p class="chart-note" style="margin:4px 0 0;">零神经网络 · 决策树 GBDT + 残差 N-Tuple + 精确五子棋棋型表 + 双线程 PUCT-MCTS · 单步严格 ≤500ms</p>
+        </div>
+        <div class="non-nn-header-actions">
+          <span class="pill pill-run" id="non-nn-ver-pill">v31 · 0 NN</span>
+          <a id="non-nn-code-link" class="btn-secondary" href="https://github.com/yuzhouren2000/CaptureGomoku/tree/feat/non-nn-cpp17-engine/non_nn_engine/latest" target="_blank" rel="noopener">源码 (latest)</a>
+          <a id="non-nn-report-link" class="btn-secondary" href="https://github.com/yuzhouren2000/CaptureGomoku/blob/feat/non-nn-cpp17-engine/non_nn_engine/BENCHMARK_REPORT.md" target="_blank" rel="noopener">完整评测报告</a>
+        </div>
+      </div>
+
+      <div class="non-nn-kpi-grid" id="non-nn-kpis"></div>
+      <div class="non-nn-arch-tags" id="non-nn-tags"></div>
+
+      <div class="table-wrap" style="margin-top:14px;">
+        <table id="non-nn-table">
+          <thead>
+            <tr>
+              <th>版本</th>
+              <th>核心架构演进</th>
+              <th>vs Lv.10 @ 8po</th>
+              <th>9×9 vs Lv.10 @ 64po</th>
+              <th>15×15 vs Lv.10 @ 64po</th>
+              <th>最慢单步</th>
+              <th>搜索节点/步 (9×9 / 15×15)</th>
+            </tr>
+          </thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
     <section class="panel replay-section">
       <div class="panel-header">
         <h2>交互式棋谱回放器（含连五收子、移敌与连续追击）</h2>
