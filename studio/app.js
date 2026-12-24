@@ -1010,9 +1010,9 @@
 
   function getSideSpec(side) {
     if (side === BLACK) {
-      return { id: $("black-select").value, sims: Number($("black-sims").value || 128) };
+      return { id: $("black-select").value, time_ms: Number($("black-sims").value || 460) };
     }
-    return { id: $("white-select").value, sims: Number($("white-sims").value || 128) };
+    return { id: $("white-select").value, time_ms: Number($("white-sims").value || 460) };
   }
 
   function isAiSide(side) {
@@ -1047,7 +1047,8 @@
       req_id: studio.pendingAiReqId,
       model_id: spec.id,
       state: node.state.toBackend(),
-      num_sims: spec.sims,
+      time_limit_ms: spec.time_ms,
+      num_sims: 0,
       temperature: 0.0,
       score_utility_weight: 0.15,
       seed: 42 + node.moveNumber * 17,
@@ -2274,8 +2275,8 @@
         build: CFG.build || "local",
         black: $("black-select").value,
         white: $("white-select").value,
-        black_sims: Number($("black-sims").value || 0),
-        white_sims: Number($("white-sims").value || 0),
+        black_time_ms: Number($("black-sims").value || 460),
+        white_time_ms: Number($("white-sims").value || 460),
         engine: $("engine-select").value,
         backend: studio.engineBackend,
         adapter: studio.adapterInfo,
@@ -3004,9 +3005,9 @@
       const mv = $("engine-max-visits");
       if (mv) mv.value = "800";
       const bs = $("black-sims");
-      if (bs) bs.value = "64";
+      if (bs) bs.value = "460";
       const ws = $("white-sims");
-      if (ws) ws.value = "64";
+      if (ws) ws.value = "460";
       const pillsBox = document.querySelector(".topbar-pills");
       if (pillsBox && !document.getElementById("btn-dashboard-link")) {
         const a = document.createElement("a");

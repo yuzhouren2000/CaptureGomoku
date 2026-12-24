@@ -1346,10 +1346,11 @@
       };
     }
 
-    async chooseMove(state, modelId, numSims = 128, temperature = 0.0, suw = 0.15, seed = 42, isCancelled = null) {
+    async chooseMove(state, modelId, numSims = 128, temperature = 0.0, suw = 0.15, seed = 42, isCancelled = null, timeLimitMs = 0) {
       if (state.done) return { error: "Game is already finished" };
       if (isTradModel(modelId)) {
-        const res = await this._tradRunner.search(state, 460, this.registry ? this.registry.modelsBase : "./models/");
+        const budgetMs = Math.max(50, Math.min(15000, Number(timeLimitMs) > 0 ? Number(timeLimitMs) : 460));
+        const res = await this._tradRunner.search(state, budgetMs, this.registry ? this.registry.modelsBase : "./models/");
         const act = (res.action >= 0) ? res.action : state.legalActions()[0];
         const lbl = actionLabel(act, state.n, state.phase, state.last_place_idx);
         const nn = state.n * state.n;
@@ -1389,7 +1390,8 @@
           top_candidates: [],
         };
       }
-      if (numSims <= 1) {
+      const useTimeLimit = Number(timeLimitMs) > 0;
+      if (!useTimeLimit && numSims <= 1) {
         await this.setPosition(state, modelId, suw);
         const snap = this.snapshot(5);
         const act = snap.candidates.length ? snap.candidates[0].action : state.legalActions()[0];
@@ -1402,11 +1404,25 @@
           top_candidates: snap.candidates,
         };
       }
+      const tStart = (typeof performance !== "undefined" ? performance.now() : Date.now());
       await this.setPosition(state, modelId, suw);
-      while (!state.done && this.root && this.root.visits < numSims) {
-        if (isCancelled && isCancelled()) break;
-        await this.stepBatch(this.batch_size);
-        await yieldTick();
+      if (useTimeLimit) {
+        const deadline = tStart + Math.max(50, Number(timeLimitMs));
+        let iters = 0;
+        while (!state.done && this.root) {
+          if (isCancelled && isCancelled()) break;
+          const now = (typeof performance !== "undefined" ? performance.now() : Date.now());
+          if (iters > 0 && now >= deadline) break;
+          await this.stepBatch(this.batch_size);
+          iters++;
+          await yieldTick();
+        }
+      } else {
+        while (!state.done && this.root && this.root.visits < numSims) {
+          if (isCancelled && isCancelled()) break;
+          await this.stepBatch(this.batch_size);
+          await yieldTick();
+        }
       }
       const snap = this.snapshot(10);
       if (!snap.candidates.length) {
@@ -2277,7 +2293,8 @@
       if (mtype === "ai_move") {
         const reqId = data.req_id;
         const modelId = String(data.model_id || "lv10");
-        const numSims = Math.max(1, Number(data.num_sims || 128));
+        const timeLimitMs = Number(data.time_limit_ms || 0);
+        const numSims = timeLimitMs > 0 ? 0 : Math.max(1, Number(data.num_sims || 128));
         const temp = Number(data.temperature || 0.0);
         const suw = Number(data.score_utility_weight !== undefined ? data.score_utility_weight : 0.15);
         const seed = Number(data.seed || 42);
@@ -2287,7 +2304,7 @@
           try {
             if (aiToken !== myAi) return;
             const st = GameState.fromDict(data.state);
-            const res = await engine.chooseMove(st, modelId, numSims, temp, suw, seed, () => aiToken !== myAi);
+            const res = await engine.chooseMove(st, modelId, numSims, temp, suw, seed, () => aiToken !== myAi, timeLimitMs);
             if (aiToken !== myAi) return;
             post({ type: "ai_move_result", req_id: reqId, result: res });
           } catch (err) {
