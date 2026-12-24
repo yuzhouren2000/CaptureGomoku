@@ -180,22 +180,22 @@
     "onnx_size_mb": 5.98
   },
   {
-    "id": "trad_v20",
+    "id": "trad_v21",
     "level": 11,
-    "name": "纯C++17无NN引擎 (trad_v20·Gen-2棋形表)",
-    "short_name": "Trad v20",
-    "elo": 2850.0,
+    "name": "纯C++17无NN引擎 (trad_v21·Gen-3联合物理+棋形)",
+    "short_name": "Trad v21",
+    "elo": 2940.0,
     "run": "pure_trad_cpp17",
-    "iter": 20,
-    "desc": "零NN纯C++17引擎 (30k样本Gen-2自博弈Texel 248类1D/2D棋形表, 对v19 68.75%/15×15 75%, 9×9对lv10@8po 75%)",
+    "iter": 21,
+    "desc": "零NN纯C++17引擎 (35,888局Gen-3联合物理+248类棋形Texel凸优化, 15×15对v20 75%/总体62.5%, +89 Elo, 搜索深度+0.31层)",
     "file": "cg_trad_wasm.js",
-    "size_mb": 0.09,
+    "size_mb": 0.1,
     "has_ownership": false,
     "has_opp_policy": false,
-    "ckpt_iter": 20,
-    "n_params": 544,
+    "ckpt_iter": 21,
+    "n_params": 545,
     "engine_type": "wasm_trad",
     "onnx_file": "cg_trad_wasm.js",
-    "onnx_size_mb": 0.09
+    "onnx_size_mb": 0.1
   }
 ]
