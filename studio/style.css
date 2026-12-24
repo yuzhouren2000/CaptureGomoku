@@ -56,6 +56,7 @@ html, body {
 
 .top-status { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .top-status .btn, .topbar-pills .btn { white-space: nowrap; text-decoration: none; }
+#btn-theory-link { color: var(--green); border-color: rgba(52, 211, 153, 0.35); }
 .pill {
   padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
   border: 1px solid var(--border);
@@ -429,6 +430,7 @@ kbd {
   .topbar { padding: 6px 8px; flex-direction: column; align-items: stretch; gap: 6px; }
   .topbar-main { justify-content: space-between; width: 100%; gap: 6px; }
   .brand { flex: 1; min-width: 0; gap: 5px; }
+  .brand > div { min-width: 0; }
   .brand h1 { font-size: 13.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .brand-stone { width: 12px; height: 12px; flex-shrink: 0; }
   .brand-stone.white { margin-left: -5px; }
@@ -448,6 +450,7 @@ kbd {
   .top-status > * { flex: 1 0 auto; }
   .top-status .btn { padding: 7px 9px; font-size: 12px; min-height: 36px; text-align: center; }
   #eval-speed-pill { display: none; }
+  #ws-pill { max-width: 132px; overflow: hidden; text-overflow: ellipsis; }
   .workspace { display: flex; flex-direction: column; padding: 6px; gap: 8px; }
   .board-stage { order: 1; width: 100%; }
   .dock-right { order: 2; width: 100%; align-items: stretch; }
@@ -489,4 +492,9 @@ kbd {
   .compare-grid { grid-template-columns: 1fr; }
   .form-grid { grid-template-columns: 1fr; }
   .setup-params label { flex: 1 1 46%; }
+}
+
+@media (max-width: 460px) {
+  .brand h1 span { display: none; }
+  #ws-pill { max-width: clamp(64px, calc(100vw - 242px), 126px); }
 }
