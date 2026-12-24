@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<meta name="description" content="在棋盘上逐手读懂连五收子。23 个棋例、384 道残局练习、七路胜负证明与两版神经网络的对照实验。">
+<meta property="og:title" content="连五收子 · 棋理研究 | CaptureGomoku">
+<meta property="og:description" content="跟着 23 个棋例看收与不收，解 384 道残局，在 AI 分析室继续推演。">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23eed09a'/%3E%3Cpath d='M8 0v32M24 0v32M0 8h32M0 24h32' stroke='%23966b38'/%3E%3Ccircle cx='8' cy='24' r='6' fill='%231c2624'/%3E%3Ccircle cx='24' cy='8' r='6' fill='%23fffdf4'/%3E%3C/svg%3E">
+<title>连五收子 · 棋理研究 | CaptureGomoku</title>
+<style>/* THEME */</style>
+</head>
+<body>
+<header class="mast">
+  <div class="mastin">
+    <a href="#lesson/wait" class="wordmark" aria-label="连五收子棋理研究首页">
+      <svg width="38" height="38" viewBox="0 0 40 40" aria-hidden="true">
+        <path d="M7 0V40 M20 0V40 M33 0V40 M0 7H40 M0 20H40 M0 33H40" stroke="currentColor" stroke-width=".8" opacity=".55"/>
+        <circle cx="7" cy="33" r="5.6" fill="currentColor"/><circle cx="20" cy="20" r="5.6" fill="currentColor"/>
+        <circle cx="33" cy="7" r="5" fill="var(--paper)" stroke="var(--accent)" stroke-width="2"/>
+        <circle cx="7" cy="7" r="5" fill="var(--paper)" stroke="currentColor" stroke-width="1.5"/>
+      </svg>
+      <span>连五收子<small>棋理研究</small></span>
+    </a>
+    <nav id="sections" aria-label="主要内容">
+      <a href="#lesson/wait" id="lessonTab">棋例</a>
+      <a href="#drill/1" id="drillTab">练习</a>
+      <a href="#read" id="readTab">研究全文</a>
+    </nav>
+    <div class="tools">
+      <a id="dashboard" class="textlink" href="https://yuzhouren2000.github.io/CaptureGomoku/" title="返回训练看板" aria-label="返回训练看板"><span data-icon="grid"></span><span>训练看板</span></a>
+      <button type="button" class="plain" aria-label="读图说明" id="info" title="读图说明"><span data-icon="info"></span></button>
+      <button type="button" class="plain" aria-label="切换明暗" id="theme" title="切换明暗"><span data-icon="theme"></span></button>
+    </div>
+  </div>
+</header>
+
+<main class="page" id="playground">
+  <div class="topline">
+    <div class="left mini">
+      <button type="button" class="library" id="openIndex"><span data-icon="list"></span>棋例目录<span data-icon="down"></span></button>
+      <div id="drillIndex" hidden><select id="setPicker" aria-label="选择练习难度"><option value="2">两子</option><option value="3">三子</option></select><input type="number" value="1" min="1" max="320" step="1" id="jumpNumber" inputmode="numeric" aria-label="练习题序号"><span id="maxNumber">/ 320</span><button type="button" id="jump">前往</button></div>
+      <span id="topic"></span>
+    </div>
+    <div class="right mini">
+      <span class="serial" id="count"></span>
+      <button type="button" id="previous" class="plain" title="上一题" aria-label="上一题"><span data-icon="left"></span></button>
+      <button type="button" id="following" class="plain" title="下一题" aria-label="下一题"><span data-icon="right"></span></button>
+    </div>
+  </div>
+  <div class="columns">
+    <section class="diagram" aria-label="棋盘与着法">
+      <div id="scoreboard">
+        <div id="blackBox" class="player"><span class="stone blk"></span><span class="side">黑</span><strong id="blackBank"></strong><span id="blackCount"></span></div>
+        <div class="status" id="status"></div>
+        <div id="whiteBox" class="player"><span id="whiteCount"></span><strong id="whiteBank"></strong><span class="side">白</span><span class="stone wht"></span></div>
+      </div>
+      <div class="wood" id="wood">
+        <svg id="board" role="img" aria-label="棋盘" xmlns="http://www.w3.org/2000/svg"></svg>
+      </div>
+      <div id="transport">
+        <button type="button" class="plain" id="homeMove" aria-label="回到起点" title="回到起点"><span data-icon="begin"></span></button>
+        <button type="button" class="plain" id="backMove" aria-label="上一步" title="上一步"><span data-icon="left"></span></button>
+        <input type="range" id="slide" min="0" max="1" value="0" aria-label="回放进度">
+        <span class="stepindex" id="stepIndex"></span>
+        <button type="button" class="primary next" id="nextMove"><span id="nextText">下一步</span><span data-icon="right"></span></button>
+      </div>
+      <div id="diagramTools" class="mini">
+        <div class="columnsense">
+          <span id="size"></span>
+          <button type="button" class="textlink" id="fullReplay" hidden><span data-icon="film"></span><span id="fullLabel">全局棋谱</span></button>
+        </div>
+        <div class="columnsense actions">
+          <button type="button" class="textlink" id="export" aria-label="导出当前棋谱" title="导出当前棋谱"><span data-icon="download"></span>导出<span>棋谱</span></button>
+          <a class="textlink" id="studio" target="_blank" rel="noopener" title="在新标签页中从当前局面继续推演">在分析室打开<span data-icon="out"></span></a>
+        </div>
+      </div>
+    </section>
+    <section class="explain" id="lesson" aria-label="棋例讲解">
+      <div id="byline" class="eyebrow"></div>
+      <h1 id="heading"></h1>
+      <p id="lead" class="lead"></p>
+      <div id="choices" class="choices" role="group" aria-label="变化路线"></div>
+      <div id="step" aria-live="polite">
+        <div class="stephead"><strong id="notation"></strong><span id="where" class="mini"></span></div>
+        <p id="narration"></p>
+      </div>
+      <div class="infoarea">
+        <div class="linehead"><h2>盘面读数</h2><button type="button" id="explainCount" class="textlink">怎么算<span data-icon="info"></span></button></div>
+        <table id="numbers">
+          <thead><tr><th>棋方</th><th>成五点</th><th>最多连收</th><th>独立四子组</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <div id="viewTools" aria-label="棋盘标记类型" role="group"></div>
+      </div>
+      <div class="asidefact">
+        <div class="linehead"><h2 id="factLabel">验证结果</h2></div>
+        <p id="fact"></p>
+      </div>
+      <a href="#lesson/wait" class="jumpcard" id="nextLesson"></a>
+    </section>
+    <section id="quiz" class="explain" hidden aria-label="残局练习">
+      <div class="eyebrow" id="quizType">九路残局 · 黑先 · 双方各剩两子</div>
+      <h1 id="question">黑下哪里能赢？</h1>
+      <p class="lead" id="conditions"></p>
+      <div class="answerchoices">
+        <label for="answerPoint">点击棋盘，或选择坐标</label>
+        <div class="controlrow"><select id="answerPoint" aria-label="选择落点"></select><button class="primary" id="pick" type="button">落在此处</button></div>
+        <div class="controlrow"><button id="none" type="button">黑无胜手</button><button type="button" id="reveal" class="plain">查看答案</button></div>
+      </div>
+      <div id="feedback" aria-live="polite"></div>
+      <div class="linehead" id="trainingProgress"><span class="mini" id="progress"></span><button class="primary" id="newDrill" type="button">下一题<span data-icon="right"></span></button></div>
+      <p class="small note" id="drillNote"></p>
+      <a href="#lesson/fork" class="jumpcard" id="review">复习两子残局 <span data-icon="right"></span></a>
+    </section>
+  </div>
+</main>
+
+<main class="page" id="paper" hidden>
+  <div class="readgrid">
+    <aside class="toc"><h2>研究目录</h2><nav aria-label="研究目录" id="paperNav"></nav><button type="button" id="print" class="textlink"><span data-icon="print"></span>打印全文</button></aside>
+    <article id="article"><!-- REPORT --></article>
+  </div>
+</main>
+<footer class="page foot">
+  <span>CaptureGomoku · 棋理研究</span>
+  <nav aria-label="研究资料">
+    <a href="#read/10">七路证明</a>
+    <a href="#read/methods">证据与复现</a>
+    <a href="https://github.com/yuzhouren2000/CaptureGomoku/tree/main/research/capture_theory" target="_blank" rel="noopener">数据与代码</a>
+    <a href="./index.html" id="offline" download="CaptureGomoku-棋理研究.html" hidden>下载离线版</a>
+  </nav>
+</footer>
+
+<dialog id="directory" aria-labelledby="dirlabel">
+  <header class="dialoghead"><h2 id="dirlabel">棋例目录</h2><button type="button" class="plain" data-close aria-label="关闭目录"><span data-icon="close"></span></button></header>
+  <div id="links"></div>
+</dialog>
+<dialog id="help" aria-labelledby="helplabel">
+  <header class="dialoghead"><h2 id="helplabel">怎样读图</h2><button type="button" class="plain" data-close aria-label="关闭说明"><span data-icon="close"></span></button></header>
+  <div class="guide">
+    <p>黑先。横坐标从 A 起，不跳过 I。纵坐标从上往下数。棋盘上方的大数字是手中还有多少颗子。一次回合可能包含好几个动作，包括选线和提子。</p>
+    <div class="keys">
+      <span><i class="ring1"></i>讲解重点</span><span><i class="ring2"></i>对照或风险</span>
+      <span><i class="circlekey">●</i>刚落的子</span><span><i class="crosskey">×</i>刚提走的子</span>
+    </div>
+    <p>绿线和红虚线连接讲解中的关键位置。浅色虚影表示刚收走的五颗。查看某一方的成五点时，菱形表示能立即收五的空点，空心圈标出被对方占住的缺口。</p>
+    <h3>盘面读数</h3>
+    <dl>
+      <dt>成五点</dt><dd>这个颜色落下去就能收五的不同空点数。多条线共用一个空点，只算一次。</dd>
+      <dt>最多连收</dt><dd>假设轮到此方落子且对手不能插手，这一回合最多能收几次。先有一组能启动，以后可用提子打开下一组。该数不代表推荐收几次。</dd>
+      <dt>独立四子组</dt><dd>每段连续五格里有四颗同色子，剩下一格允许被对手占着。从中最多能选出几组互不共用旧子的组合。</dd>
+    </dl>
+    <p>选线、提子尚未结算和终局时隐藏不适用的读数。对局途中只统计几何机会，不预测胜率。题图中的“第几局”按本次重建档案的顺序编号，从 0 起。</p>
+    <h3>回放与复盘</h3>
+    <p>用左右方向键逐个动作查看，或拖动进度条。切换路线会回到同一题图。实战棋例可打开整盘原始棋谱。</p>
+    <p>点“在分析室打开”，可在新标签页从当前这一步继续试下，包括选线和提子。在线分析需要联网。点“导出棋谱”也可保存从开局到当前画面的 JSON 文件，在 Studio 中导入。</p>
+  </div>
+</dialog>
+<script id="source" type="application/json">__LESSONS__</script>
+<script>/* SCRIPT */</script>
+</body>
+</html>

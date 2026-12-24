@@ -174,7 +174,13 @@ button:hover {
   background: #1d4ed8;
 }
 
-.btn-studio {
+.site-tools {
+  display: flex;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.btn-studio, .btn-theory {
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -192,6 +198,15 @@ button:hover {
 .btn-studio:hover {
   background: linear-gradient(135deg, #1d4ed8, #0284c7);
 }
+
+.btn-theory {
+  color: #86efcd;
+  background: #10332e;
+  border-color: #287460;
+  box-shadow: none;
+}
+
+.btn-theory:hover { color: #dbfff3; background: #135445; }
 
 .container {
   max-width: 1440px;
@@ -645,7 +660,9 @@ th {
   .topbar h1 { font-size: 16px; }
   .subtitle { display: none; }
   .header-meta { gap: 6px; font-size: 12px; width: 100%; }
-  .btn-studio { width: 100%; justify-content: center; padding: 10px 12px; font-size: 14px; order: -1; }
+  .site-tools { width: 100%; order: -1; }
+  .site-tools a { flex: 1; justify-content: center; padding: 10px 6px; font-size: 14px; }
+  .btn-studio span { display: none; }
   .container { padding: 12px 10px 32px; gap: 12px; }
   .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .kpi-card, .panel { padding: 12px; border-radius: 10px; }

@@ -1,0 +1,26 @@
+{
+  "files": {
+    "best.pt": [
+      12141171,
+      "eeb5757257195e4e4d6b5eb1e68a9eb33d13440f07c1f16c8d90b29c19a88113"
+    ],
+    "latest.pt": [
+      48577739,
+      "3898a1c16dcc302aff30f74a666968718cace19494e64bfac36361414fe942f5"
+    ],
+    "replay_recent.tar.gz": [
+      223920528,
+      "dde4b267852e049db2b60bbfb90479cc90eb63c045c58333efd0b559853bc132"
+    ],
+    "anchor_iter_0215.pt": [
+      12142779,
+      "c5a9edcc171d7d8c00f56503b0f875243addd23a4ee817aa34f6117b5a099517"
+    ]
+  },
+  "best": 215,
+  "latest_ema": 220,
+  "best_equals_anchor": true,
+  "lv10_equals_latest_ema": true,
+  "torch": "2.10.0+cpu",
+  "numpy": "2.2.6"
+}

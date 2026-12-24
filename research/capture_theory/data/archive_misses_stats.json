@@ -1,0 +1,22 @@
+{
+  "0-0": {
+    "n": 8757,
+    "good": 8176,
+    "bad": 581,
+    "bad_first": 499,
+    "kind": {
+      "wait": 464,
+      "delete": 43,
+      "stop": 29,
+      "starter": 35,
+      "select": 5,
+      "continuation": 5
+    },
+    "stage": {
+      "0": 504,
+      "1": 68,
+      "2": 8,
+      "3": 1
+    }
+  }
+}

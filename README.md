@@ -2,6 +2,10 @@
 
 AlphaZero / KataGo-style AI for CaptureGomoku (variable square boards `7x7..15x15`, configurable/asymmetric initial reserves `10..60`, 5-in-a-row capture & bonus placement chaining).
 
+[Training dashboard](https://yuzhouren2000.github.io/CaptureGomoku/) · [AI Studio](https://yuzhouren2000.github.io/CaptureGomoku/studio/) · [棋理研究 / Strategy guide](https://yuzhouren2000.github.io/CaptureGomoku/theory/)
+
+The Chinese [strategy guide](research/capture_theory/README.md) includes 23 annotated positions, 384 endgame exercises and a [computer-assisted 7×7 proof](https://yuzhouren2000.github.io/CaptureGomoku/theory/#read/10). Open any position in Studio to try your own continuations.
+
 ## Architecture
 - **C++17 Batched MCTS (`cpp/game.hpp`, `cpp/mcts.hpp`, `cpp/bindings.cpp`)**: Multi-game concurrent MCTS with virtual loss, FPU reduction, Playout Cap Randomization, and same-player sub-turn backup invariance.
 - **KataGo-Inspired Hybrid Transformer (`capture_gomoku/model.py`)**: Interleaved Nested Bottleneck Conv blocks (`GlobalPoolBias`, `MaskedRMSNorm2d`) and `2D-RoPE` Self-Attention + SwiGLU FFN with strict spatial padding invariance.

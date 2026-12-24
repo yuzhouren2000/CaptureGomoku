@@ -1,0 +1,1336 @@
+{
+  "main": "c6aff581f2d819d0e73722d34e1f47b11a22e6f1",
+  "page": "e626798b7db8403ea9b55ba07356b1aefbbd6c8b",
+  "log": "36115656cf897dcf13b7c833464ad0e8a17490f6",
+  "counts": {
+    "13": 308,
+    "15": 880,
+    "11": 252,
+    "9": 192,
+    "7": 128
+  },
+  "games": 1760,
+  "plies": 453371,
+  "history": [
+    {
+      "head": "896de62f7ec8d4806826c4f8060111bd6992b73a",
+      "iteration": 1,
+      "train_games": 160,
+      "new": 8
+    },
+    {
+      "head": "b41579f2585ef2d0b801809da230b504a6b97630",
+      "iteration": 2,
+      "train_games": 320,
+      "new": 8
+    },
+    {
+      "head": "a78d8f522fb7abb617a0ecce93f1678f54e4e1f7",
+      "iteration": 3,
+      "train_games": 480,
+      "new": 8
+    },
+    {
+      "head": "06cc0d8d97ecaafa73e0c07a9c0d5e4947cbd50e",
+      "iteration": 4,
+      "train_games": 640,
+      "new": 8
+    },
+    {
+      "head": "391df4f7e746adfd3f98ddd29d1bb25e9a414d9b",
+      "iteration": 5,
+      "train_games": 800,
+      "new": 8
+    },
+    {
+      "head": "dfc759db2cc0a2dd86139937ba1d3d58a9f4354b",
+      "iteration": 6,
+      "train_games": 960,
+      "new": 8
+    },
+    {
+      "head": "2900656287a51c62f831114fbb2022790d5e0f60",
+      "iteration": 7,
+      "train_games": 1120,
+      "new": 8
+    },
+    {
+      "head": "6f52f6ecc457923a6747d0b6b03bbe3c9bea2949",
+      "iteration": 8,
+      "train_games": 1280,
+      "new": 8
+    },
+    {
+      "head": "d96a3cc80f8e784745d9802b26e2a81f3f4f9ec7",
+      "iteration": 9,
+      "train_games": 1440,
+      "new": 8
+    },
+    {
+      "head": "5dd6c339730c11745524b682a92e2480f1e1b065",
+      "iteration": 10,
+      "train_games": 1600,
+      "new": 8
+    },
+    {
+      "head": "abfc33d3af8ca3bc211994347789337c537baf3c",
+      "iteration": 11,
+      "train_games": 1760,
+      "new": 8
+    },
+    {
+      "head": "286233a1e9836421c73f1cc304c2579c36013f42",
+      "iteration": 12,
+      "train_games": 1920,
+      "new": 8
+    },
+    {
+      "head": "c546b2e9bbc6aae94a62365547c817b5e9686d5f",
+      "iteration": 13,
+      "train_games": 2080,
+      "new": 8
+    },
+    {
+      "head": "599076461e83c4c4c5c04122ce6e15664bf908f8",
+      "iteration": 14,
+      "train_games": 2240,
+      "new": 8
+    },
+    {
+      "head": "49441866925aac568e97372d8b0ff9dc76aba6cb",
+      "iteration": 15,
+      "train_games": 2400,
+      "new": 8
+    },
+    {
+      "head": "e89ebebb911051865cf9598f8c8bd4ddcd2296ca",
+      "iteration": 16,
+      "train_games": 2560,
+      "new": 8
+    },
+    {
+      "head": "afe17244afdec22883d639b104428de9c856a9d5",
+      "iteration": 17,
+      "train_games": 2720,
+      "new": 8
+    },
+    {
+      "head": "6b2c5c97629523b69921749a2c6c1d17007893de",
+      "iteration": 18,
+      "train_games": 2880,
+      "new": 8
+    },
+    {
+      "head": "ec6770a43e9f3effa3d4778e60d59851a7d180f3",
+      "iteration": 19,
+      "train_games": 3040,
+      "new": 8
+    },
+    {
+      "head": "f0d54572ede6dd2e1efbf065349a1082c0e407d3",
+      "iteration": 20,
+      "train_games": 3200,
+      "new": 8
+    },
+    {
+      "head": "37daf4bfd7fb65d168230d7a310ddf31c66f7121",
+      "iteration": 21,
+      "train_games": 3360,
+      "new": 8
+    },
+    {
+      "head": "61e927ed97a49e1c5608c5446a4884f256cb971a",
+      "iteration": 22,
+      "train_games": 3520,
+      "new": 8
+    },
+    {
+      "head": "18b145455aaf1468064c0e3ca877abc077cfcc50",
+      "iteration": 23,
+      "train_games": 3680,
+      "new": 8
+    },
+    {
+      "head": "d85d250e9bc96a475773fc3e0494c4d5f170b09f",
+      "iteration": 24,
+      "train_games": 3840,
+      "new": 8
+    },
+    {
+      "head": "6f125386d1289f72c0eec073f1363a81923cd0b8",
+      "iteration": 25,
+      "train_games": 4000,
+      "new": 8
+    },
+    {
+      "head": "59ed851bc75d51671efbb3307590b525c0022680",
+      "iteration": 26,
+      "train_games": 4160,
+      "new": 8
+    },
+    {
+      "head": "3ea6ad5993103ef06d9d61f30c283bbe67bf9a11",
+      "iteration": 27,
+      "train_games": 4320,
+      "new": 8
+    },
+    {
+      "head": "36f38a2b1e32e3772848a76752afe02ea0aaf2d2",
+      "iteration": 28,
+      "train_games": 4480,
+      "new": 8
+    },
+    {
+      "head": "a90a49fb9a4d5bc6cd958605e8c1ed8f3db4b459",
+      "iteration": 29,
+      "train_games": 4640,
+      "new": 8
+    },
+    {
+      "head": "4164351e4cb3cf7dd75fb841f6fec16d859aed05",
+      "iteration": 30,
+      "train_games": 4800,
+      "new": 8
+    },
+    {
+      "head": "5e22edbfdb7ecbef70a503c7bcbbc1853c7d8345",
+      "iteration": 31,
+      "train_games": 4960,
+      "new": 8
+    },
+    {
+      "head": "f6cc17219bc99ebe41e104d6a6523753d8eb7d25",
+      "iteration": 32,
+      "train_games": 5120,
+      "new": 8
+    },
+    {
+      "head": "c14c43caf73ddb215e9f0e3ec9a281e282cb2b8b",
+      "iteration": 33,
+      "train_games": 5280,
+      "new": 8
+    },
+    {
+      "head": "fd3e87f89fbfa50a2eaaa70bdc8f4dd5818748cc",
+      "iteration": 34,
+      "train_games": 5420,
+      "new": 8
+    },
+    {
+      "head": "b5f33ae77ce58b0ae2796628b2ab4723dc2e7cad",
+      "iteration": 35,
+      "train_games": 5560,
+      "new": 8
+    },
+    {
+      "head": "3c032d86a9918bf545c4b7723ab696bd013ef647",
+      "iteration": 36,
+      "train_games": 5700,
+      "new": 8
+    },
+    {
+      "head": "99039996db852da62a3d848e345d8f8b0ca42332",
+      "iteration": 37,
+      "train_games": 5840,
+      "new": 8
+    },
+    {
+      "head": "d2961914f2082aef13000badcbd5e4564e788ca8",
+      "iteration": 38,
+      "train_games": 5980,
+      "new": 8
+    },
+    {
+      "head": "0ef792e59a0f3005bd46e1cf8050bd88d72947af",
+      "iteration": 39,
+      "train_games": 6120,
+      "new": 8
+    },
+    {
+      "head": "9f2ed2b892e3d94c5ceb465b978d54300d25faee",
+      "iteration": 40,
+      "train_games": 6260,
+      "new": 8
+    },
+    {
+      "head": "06278d78080bb05f0e7f2887c0611b653d4f5bb5",
+      "iteration": 41,
+      "train_games": 6400,
+      "new": 8
+    },
+    {
+      "head": "9f789afadfa7c551d0add91b87ab4b15ae3b382b",
+      "iteration": 42,
+      "train_games": 6540,
+      "new": 8
+    },
+    {
+      "head": "a63a65f8f57c5aeb22f7e9ec5c0c30bf38ab147b",
+      "iteration": 43,
+      "train_games": 6680,
+      "new": 8
+    },
+    {
+      "head": "f6da0d3de089cf27006017de21501a31f719891c",
+      "iteration": 44,
+      "train_games": 6820,
+      "new": 8
+    },
+    {
+      "head": "d5dfe95faf5ccc73fe73a41644c52b141b54394a",
+      "iteration": 45,
+      "train_games": 6960,
+      "new": 8
+    },
+    {
+      "head": "753912ec2ddfb7b9e6ff96475f85e69a406a6424",
+      "iteration": 46,
+      "train_games": 7100,
+      "new": 8
+    },
+    {
+      "head": "6dd44edd6386f343cca64670b0ca6e5878510158",
+      "iteration": 47,
+      "train_games": 7240,
+      "new": 8
+    },
+    {
+      "head": "497897b1fca90b164feffc3f1d7d0451a1a3172e",
+      "iteration": 48,
+      "train_games": 7380,
+      "new": 8
+    },
+    {
+      "head": "15b0aa5d5a8abbfaba76026813317f2963780d0e",
+      "iteration": 49,
+      "train_games": 7520,
+      "new": 8
+    },
+    {
+      "head": "7c2474145d9763be9d9459bda863f6a308af6299",
+      "iteration": 50,
+      "train_games": 7660,
+      "new": 8
+    },
+    {
+      "head": "e279309bb578d066d0810a74a88ceabb39ccc10d",
+      "iteration": 51,
+      "train_games": 7800,
+      "new": 8
+    },
+    {
+      "head": "cdfd70f8bfcda241723ada5662f7eeefb688fc3a",
+      "iteration": 52,
+      "train_games": 7940,
+      "new": 8
+    },
+    {
+      "head": "bf75d19c20b6cced678dae60364e886dc076c084",
+      "iteration": 53,
+      "train_games": 8080,
+      "new": 8
+    },
+    {
+      "head": "d3d1fd160d97aafdbc35f0b1505be61e33255799",
+      "iteration": 54,
+      "train_games": 8220,
+      "new": 8
+    },
+    {
+      "head": "cc0694367614ab3e03d38fa6510febb25ccefc81",
+      "iteration": 55,
+      "train_games": 8360,
+      "new": 8
+    },
+    {
+      "head": "514497e2dc4900c3c382bd27c620ef086776f82f",
+      "iteration": 56,
+      "train_games": 8500,
+      "new": 8
+    },
+    {
+      "head": "cada014a28e2deaa32d48b217fa15956bec909e7",
+      "iteration": 57,
+      "train_games": 8640,
+      "new": 8
+    },
+    {
+      "head": "938838035cd321c422912e731a047f38aa7534cd",
+      "iteration": 58,
+      "train_games": 8780,
+      "new": 8
+    },
+    {
+      "head": "12e2ae493d641cf5b7a8bf9009e92213c7a26c7b",
+      "iteration": 59,
+      "train_games": 8920,
+      "new": 8
+    },
+    {
+      "head": "7d70afc787b949427acf84c918675dc98cad45b9",
+      "iteration": 60,
+      "train_games": 9060,
+      "new": 8
+    },
+    {
+      "head": "fa6b371cacc38a23b7a4bdc3e7651c951bb7abe1",
+      "iteration": 61,
+      "train_games": 9200,
+      "new": 8
+    },
+    {
+      "head": "8c55f27eaecd89190484be1d4c1324c99585cfd0",
+      "iteration": 62,
+      "train_games": 9340,
+      "new": 8
+    },
+    {
+      "head": "9fd6fefa3882c0da9e4d05ebec528271948ddb14",
+      "iteration": 63,
+      "train_games": 9480,
+      "new": 8
+    },
+    {
+      "head": "f6a8c6e9720b9b41231c9b36d12f51144a76fae6",
+      "iteration": 64,
+      "train_games": 9620,
+      "new": 8
+    },
+    {
+      "head": "c8dbd823ff34b56b40ccb8b4d44f7c4d4c2f9ca0",
+      "iteration": 65,
+      "train_games": 9760,
+      "new": 8
+    },
+    {
+      "head": "75c7688d43f4b8ce12c175fd0a74b8cbe505a195",
+      "iteration": 66,
+      "train_games": 9900,
+      "new": 8
+    },
+    {
+      "head": "56ff61b8f921f5f230ceed7f103540dcf14f6c16",
+      "iteration": 67,
+      "train_games": 10040,
+      "new": 8
+    },
+    {
+      "head": "b9080e77b2595f682ba1c83ef5b8ba15957c9043",
+      "iteration": 68,
+      "train_games": 10180,
+      "new": 8
+    },
+    {
+      "head": "b64feaccc8617b860cf45b2e4007b94d5a01c4dd",
+      "iteration": 69,
+      "train_games": 10320,
+      "new": 8
+    },
+    {
+      "head": "63880dfe67b368b7f301ce4a120d4fab1d85982b",
+      "iteration": 70,
+      "train_games": 10460,
+      "new": 8
+    },
+    {
+      "head": "1661cd416a3ea454d5fa6908aa718a8d34b2e543",
+      "iteration": 71,
+      "train_games": 10600,
+      "new": 8
+    },
+    {
+      "head": "91d0cbc280253b7b9b181c6a36be5aca907d133f",
+      "iteration": 72,
+      "train_games": 10740,
+      "new": 8
+    },
+    {
+      "head": "460a69ab4ad129e890c4de695aa53555a6193143",
+      "iteration": 73,
+      "train_games": 10880,
+      "new": 8
+    },
+    {
+      "head": "ebc45599fb90dee0f580fe82fabc1225a1c7e190",
+      "iteration": 74,
+      "train_games": 11020,
+      "new": 8
+    },
+    {
+      "head": "5a26da842742c85d1f6b24f144548a91c35c6703",
+      "iteration": 75,
+      "train_games": 11160,
+      "new": 8
+    },
+    {
+      "head": "9cf0bf6c748265d399dfc60dc04305c90355ce35",
+      "iteration": 76,
+      "train_games": 11300,
+      "new": 8
+    },
+    {
+      "head": "566de17c6e48ed69da089e41bfc0c9afa4d0488c",
+      "iteration": 77,
+      "train_games": 11440,
+      "new": 8
+    },
+    {
+      "head": "cb650af8b94a59752ebd30dd0d43fe97b224a8ea",
+      "iteration": 78,
+      "train_games": 11580,
+      "new": 8
+    },
+    {
+      "head": "39f812bf4e6c1d821231c850b7c905fce033bfa0",
+      "iteration": 79,
+      "train_games": 11720,
+      "new": 8
+    },
+    {
+      "head": "2db791b26450b146061f93c711f4f984cb5801c2",
+      "iteration": 80,
+      "train_games": 11860,
+      "new": 8
+    },
+    {
+      "head": "9e8dd5f2e4086841c468f074881ff7389cdd176d",
+      "iteration": 81,
+      "train_games": 12000,
+      "new": 8
+    },
+    {
+      "head": "2df7056c268ac062ef5711202e4c0593a430495d",
+      "iteration": 82,
+      "train_games": 12140,
+      "new": 8
+    },
+    {
+      "head": "41fee8008fca20653a550d058aebe15c364ead1b",
+      "iteration": 83,
+      "train_games": 12280,
+      "new": 8
+    },
+    {
+      "head": "aceb27f1f729ef7811d9d83641cf81c8815b4662",
+      "iteration": 84,
+      "train_games": 12420,
+      "new": 8
+    },
+    {
+      "head": "8ab552e460ee9c6cc62c13d1a2320d42c59f3e73",
+      "iteration": 85,
+      "train_games": 12560,
+      "new": 8
+    },
+    {
+      "head": "5dc775ab6b2e4123d9d4fb3bae7eca48f75b9dfe",
+      "iteration": 86,
+      "train_games": 12700,
+      "new": 8
+    },
+    {
+      "head": "4a5274052b61fb00f686ef26d18b5c83f8bf73e5",
+      "iteration": 87,
+      "train_games": 12840,
+      "new": 8
+    },
+    {
+      "head": "7abbe0bda1cd0bed1a0d7a107cbec8a97739c48a",
+      "iteration": 88,
+      "train_games": 12980,
+      "new": 8
+    },
+    {
+      "head": "1630a796e24960725998da4b052cb5a5a0f6b9e5",
+      "iteration": 89,
+      "train_games": 13120,
+      "new": 8
+    },
+    {
+      "head": "0af0d6fdb0c9492d03d85affe2f9966d6449dea8",
+      "iteration": 90,
+      "train_games": 13260,
+      "new": 8
+    },
+    {
+      "head": "3cc19490d76c94a4d36b3bd68d4b3c365f0c263c",
+      "iteration": 91,
+      "train_games": 13400,
+      "new": 8
+    },
+    {
+      "head": "a6cca567a1d49be660b53ca29ba5e6ae6fb922bd",
+      "iteration": 92,
+      "train_games": 13540,
+      "new": 8
+    },
+    {
+      "head": "3046b12f2529a9940280032cf10d7a244a86a1c0",
+      "iteration": 93,
+      "train_games": 13680,
+      "new": 8
+    },
+    {
+      "head": "4f78d78ce07a944157903418d0d18498df987a3e",
+      "iteration": 94,
+      "train_games": 13820,
+      "new": 8
+    },
+    {
+      "head": "80aecb3bea273e6c4bf21d1e7e9771f8c365f4f3",
+      "iteration": 95,
+      "train_games": 13960,
+      "new": 8
+    },
+    {
+      "head": "aa6ded00fd6eb24ef0d3b03c9a18f59bf762a305",
+      "iteration": 96,
+      "train_games": 14100,
+      "new": 8
+    },
+    {
+      "head": "12baefd0b9f4eac46ab23a5c5896f3eaa9c413f4",
+      "iteration": 97,
+      "train_games": 14240,
+      "new": 8
+    },
+    {
+      "head": "108d17b37a42051d10ea17ca6430882a7fe3b583",
+      "iteration": 98,
+      "train_games": 14380,
+      "new": 8
+    },
+    {
+      "head": "71def75b164444a1b578ec655afb76b8199a1dca",
+      "iteration": 99,
+      "train_games": 14520,
+      "new": 8
+    },
+    {
+      "head": "7ae468de752e3482341baf05c2210ac5a3aff32e",
+      "iteration": 100,
+      "train_games": 14660,
+      "new": 8
+    },
+    {
+      "head": "046496177d4b2ebdbd16b9f1a4580a0259710c06",
+      "iteration": 101,
+      "train_games": 14800,
+      "new": 8
+    },
+    {
+      "head": "66521e9c613acae18b452bb1f929b309930ef03c",
+      "iteration": 102,
+      "train_games": 14940,
+      "new": 8
+    },
+    {
+      "head": "72b726bdeda1bab604cf4bcc9b51a149c0b7a6d4",
+      "iteration": 103,
+      "train_games": 15080,
+      "new": 8
+    },
+    {
+      "head": "159e29bc669ed27cd3f5a8ebd48f9643f0032e55",
+      "iteration": 104,
+      "train_games": 15220,
+      "new": 8
+    },
+    {
+      "head": "ef4e7479ca6285122dfeee602c7f32f599543c09",
+      "iteration": 105,
+      "train_games": 15360,
+      "new": 8
+    },
+    {
+      "head": "4830a33278fc7483928184fe79d875aaff6872f6",
+      "iteration": 106,
+      "train_games": 15500,
+      "new": 8
+    },
+    {
+      "head": "a44cf8afb8d3484a4af4fb4de6bc235b2f1808b3",
+      "iteration": 107,
+      "train_games": 15640,
+      "new": 8
+    },
+    {
+      "head": "a0960d0a77ed411c8e99ec0c8b76a483c6282651",
+      "iteration": 108,
+      "train_games": 15780,
+      "new": 8
+    },
+    {
+      "head": "99cce0e57b87bbd7b1245eac59f0b48d1b878583",
+      "iteration": 109,
+      "train_games": 15920,
+      "new": 8
+    },
+    {
+      "head": "053d43a4ea5d4648e92f573482abbc8eb77eb40c",
+      "iteration": 110,
+      "train_games": 16060,
+      "new": 8
+    },
+    {
+      "head": "a9a46fb5bea4206fadee854265ac60db9838e938",
+      "iteration": 111,
+      "train_games": 16200,
+      "new": 8
+    },
+    {
+      "head": "63204937e2c5b29c367527bd56be0bcce0a712d4",
+      "iteration": 112,
+      "train_games": 16340,
+      "new": 8
+    },
+    {
+      "head": "49138f4947b3f778058860b8a12758887e3686e7",
+      "iteration": 113,
+      "train_games": 16480,
+      "new": 8
+    },
+    {
+      "head": "eaebeee8e1e798761a73a8d5a75ba8193be428b8",
+      "iteration": 114,
+      "train_games": 16620,
+      "new": 8
+    },
+    {
+      "head": "9d2d6019ca4ff459c1786bcdc2c8c1392b4929b6",
+      "iteration": 115,
+      "train_games": 16760,
+      "new": 8
+    },
+    {
+      "head": "6e25f4236ba9b1f86eddd46a4541bd8ae81de202",
+      "iteration": 116,
+      "train_games": 16900,
+      "new": 8
+    },
+    {
+      "head": "a4985cd01eb093c3c453163dae030938c3fbaae3",
+      "iteration": 117,
+      "train_games": 17040,
+      "new": 8
+    },
+    {
+      "head": "f8d2c9c2d9cadfa7c725be4029473c2846091195",
+      "iteration": 118,
+      "train_games": 17180,
+      "new": 8
+    },
+    {
+      "head": "38d3dbb8a1c7b582c8ecf892ae3f584d8399358f",
+      "iteration": 119,
+      "train_games": 17320,
+      "new": 8
+    },
+    {
+      "head": "5d0a512884adfda8c0dbb2fbbcd1a4153132d928",
+      "iteration": 120,
+      "train_games": 17460,
+      "new": 8
+    },
+    {
+      "head": "d4afb529a46aaa843aa58af55508a4cb5a18d6e4",
+      "iteration": 121,
+      "train_games": 17600,
+      "new": 8
+    },
+    {
+      "head": "2186caf5ed50bbd4ca7cc4305f77b3a07854bdd0",
+      "iteration": 122,
+      "train_games": 17740,
+      "new": 8
+    },
+    {
+      "head": "de2b408cda0b022b123b8705bca48efbb8a245b3",
+      "iteration": 123,
+      "train_games": 17880,
+      "new": 8
+    },
+    {
+      "head": "4f8950437860ecf9d467c5c1be1b92e93cf298fa",
+      "iteration": 124,
+      "train_games": 18020,
+      "new": 8
+    },
+    {
+      "head": "95b66ee44cba00a3d3491c51a179bf0b4047d2a8",
+      "iteration": 125,
+      "train_games": 18160,
+      "new": 8
+    },
+    {
+      "head": "c4059e8f7454a14f587cfd5dd911f39b84978ec2",
+      "iteration": 126,
+      "train_games": 18300,
+      "new": 8
+    },
+    {
+      "head": "24cedf5d88dd18d48fd1a8d567e20c2a31686e56",
+      "iteration": 127,
+      "train_games": 18440,
+      "new": 8
+    },
+    {
+      "head": "cf76ae947044f9ac484c95faaad493b09a7e6e33",
+      "iteration": 128,
+      "train_games": 18580,
+      "new": 8
+    },
+    {
+      "head": "eccb85e47add7bac489bda92270a18e25132cee8",
+      "iteration": 129,
+      "train_games": 18720,
+      "new": 8
+    },
+    {
+      "head": "33a8343b814d1255544e9109392d4270e73ad175",
+      "iteration": 130,
+      "train_games": 18860,
+      "new": 8
+    },
+    {
+      "head": "1bb49787d53e4537144b1ee62859d6e7b007ce22",
+      "iteration": 131,
+      "train_games": 19000,
+      "new": 8
+    },
+    {
+      "head": "629d836a301e1b2f26f06f4e8b0e71c3e47a4f28",
+      "iteration": 132,
+      "train_games": 19140,
+      "new": 8
+    },
+    {
+      "head": "06610ff9298a3f50c78445ba7807235b9dc593dd",
+      "iteration": 133,
+      "train_games": 19280,
+      "new": 8
+    },
+    {
+      "head": "9cd699d25bd12d4baca8cdf5b544d95450eb5889",
+      "iteration": 134,
+      "train_games": 19420,
+      "new": 8
+    },
+    {
+      "head": "91672bc3174d4b0c2d13596ba1ff4bc40c026ec3",
+      "iteration": 135,
+      "train_games": 19560,
+      "new": 8
+    },
+    {
+      "head": "ddabbc6b685639c2959cba92e0c008920af4c5b0",
+      "iteration": 136,
+      "train_games": 19700,
+      "new": 8
+    },
+    {
+      "head": "d42524cffd2e52af8604b76c59b441b49c7a54a9",
+      "iteration": 137,
+      "train_games": 19840,
+      "new": 8
+    },
+    {
+      "head": "17a1d5b93ecee9bf48132c09e65637b187d6daeb",
+      "iteration": 138,
+      "train_games": 19980,
+      "new": 8
+    },
+    {
+      "head": "c1ae2a0a54fddb019b2f2fc78d8bf5d4052dfa13",
+      "iteration": 139,
+      "train_games": 20120,
+      "new": 8
+    },
+    {
+      "head": "0bbadfb0cf0fa9aa386679c1053b095014ce2bb0",
+      "iteration": 140,
+      "train_games": 20260,
+      "new": 8
+    },
+    {
+      "head": "ee02d189a684cedc1f63130486f053cc77f08d43",
+      "iteration": 141,
+      "train_games": 20400,
+      "new": 8
+    },
+    {
+      "head": "db2a485e48d4de2a0167c51c23853da53c7aa79d",
+      "iteration": 142,
+      "train_games": 20540,
+      "new": 8
+    },
+    {
+      "head": "486eec22aa1734bc11ec7c568231e35678f4a3d7",
+      "iteration": 143,
+      "train_games": 20680,
+      "new": 8
+    },
+    {
+      "head": "20fafb0f4b88e2472e93df94a58cff9dd6e201e0",
+      "iteration": 144,
+      "train_games": 20820,
+      "new": 8
+    },
+    {
+      "head": "f8552df691edaf0a1a6bae6aab1202e084939c53",
+      "iteration": 145,
+      "train_games": 20960,
+      "new": 8
+    },
+    {
+      "head": "55020209f167082bbb61804090d99208301dfd8c",
+      "iteration": 146,
+      "train_games": 21100,
+      "new": 8
+    },
+    {
+      "head": "b1c8f1c232e9d9b6a7d98f4c30e4e5ca4e243828",
+      "iteration": 147,
+      "train_games": 21240,
+      "new": 8
+    },
+    {
+      "head": "4f345fb4fe76624526f3807d9eef4a9759fe5a16",
+      "iteration": 148,
+      "train_games": 21380,
+      "new": 8
+    },
+    {
+      "head": "b7f3882e4a416620e9d1a9acb60014ffec0d913b",
+      "iteration": 149,
+      "train_games": 21520,
+      "new": 8
+    },
+    {
+      "head": "55781a29f4afe076f3a781bd56bef73f4c7c51cd",
+      "iteration": 150,
+      "train_games": 21660,
+      "new": 8
+    },
+    {
+      "head": "9a8b8e6d89efaaeee7eb88f86d8de3f52f60fdc1",
+      "iteration": 151,
+      "train_games": 21800,
+      "new": 8
+    },
+    {
+      "head": "205373fa851b850d5aa194a771c46f437d18c164",
+      "iteration": 152,
+      "train_games": 21940,
+      "new": 8
+    },
+    {
+      "head": "bc0f8980616f7fd78f09b5a02cfa6a8f68d14b94",
+      "iteration": 153,
+      "train_games": 22080,
+      "new": 8
+    },
+    {
+      "head": "ff4c926348738eea1c6f0b3df9b6adc3c287abc4",
+      "iteration": 154,
+      "train_games": 22220,
+      "new": 8
+    },
+    {
+      "head": "0fcaccb26fa2aaf6e585ad13a40413fef80f6425",
+      "iteration": 155,
+      "train_games": 22360,
+      "new": 8
+    },
+    {
+      "head": "0c0a6bfdb66afd7340db37b50a141e506841fab7",
+      "iteration": 156,
+      "train_games": 22500,
+      "new": 8
+    },
+    {
+      "head": "f691a4f542d2685bd7e7a7b431506889643984e6",
+      "iteration": 157,
+      "train_games": 22640,
+      "new": 8
+    },
+    {
+      "head": "0b6ed99a8eba4d2d2aa053b71d360b8dac9e0205",
+      "iteration": 158,
+      "train_games": 22780,
+      "new": 8
+    },
+    {
+      "head": "9044805047290f9a61b98f19a80b261a6e87a0df",
+      "iteration": 159,
+      "train_games": 22920,
+      "new": 8
+    },
+    {
+      "head": "311d0b7e4cff50aa1c769fe14bc709816bc9cf8d",
+      "iteration": 160,
+      "train_games": 23060,
+      "new": 8
+    },
+    {
+      "head": "dde00340ef19dc8f4a81ffc652dd7390e4f643ae",
+      "iteration": 161,
+      "train_games": 23200,
+      "new": 8
+    },
+    {
+      "head": "2f0921463d6149638a54407b4f68370dfce4f1ae",
+      "iteration": 162,
+      "train_games": 23340,
+      "new": 8
+    },
+    {
+      "head": "53fe37ac113bb3e04d7c5edc4e614840d5ac4e65",
+      "iteration": 163,
+      "train_games": 23480,
+      "new": 8
+    },
+    {
+      "head": "7e47cd3e4a1d1eda079d35f44c46f2397ee281d0",
+      "iteration": 164,
+      "train_games": 23620,
+      "new": 8
+    },
+    {
+      "head": "aff6e5e0887a68bda06c41dcd4916d5f984b4f26",
+      "iteration": 165,
+      "train_games": 23760,
+      "new": 8
+    },
+    {
+      "head": "64925b0a58841c8ce1fed959eb80c49e5d5fc28d",
+      "iteration": 166,
+      "train_games": 23900,
+      "new": 8
+    },
+    {
+      "head": "9de72e444f3ed1cdcbc8526ae2994d76428c26e3",
+      "iteration": 167,
+      "train_games": 24040,
+      "new": 8
+    },
+    {
+      "head": "2a0fea8f227b9b82bb1c1ba9edce299b2a1676b1",
+      "iteration": 168,
+      "train_games": 24180,
+      "new": 8
+    },
+    {
+      "head": "8a335a8f9073965d2ebb4e6e799d74397cc8cf34",
+      "iteration": 169,
+      "train_games": 24320,
+      "new": 8
+    },
+    {
+      "head": "c3c5350aabce4f5e04939ea0ddbc3fd639b47269",
+      "iteration": 170,
+      "train_games": 24460,
+      "new": 8
+    },
+    {
+      "head": "1637faf103888875ec40983ba9e7cd38d21395dc",
+      "iteration": 171,
+      "train_games": 24600,
+      "new": 8
+    },
+    {
+      "head": "922c4827acbe5be162e56c61f243f74edaeb60ee",
+      "iteration": 172,
+      "train_games": 24740,
+      "new": 8
+    },
+    {
+      "head": "298e904cd9a7bfd95e667fa350f9b1f3fcc259ea",
+      "iteration": 173,
+      "train_games": 24880,
+      "new": 8
+    },
+    {
+      "head": "59d1a051e6e0c05768a92fdaaa625020041dba4a",
+      "iteration": 174,
+      "train_games": 25020,
+      "new": 8
+    },
+    {
+      "head": "5fb407fcd8be7e935fddf73051140a2dd0bfacba",
+      "iteration": 175,
+      "train_games": 25160,
+      "new": 8
+    },
+    {
+      "head": "b57a1807f4a8ef93a6f4a7e4cec3b75a12711924",
+      "iteration": 176,
+      "train_games": 25300,
+      "new": 8
+    },
+    {
+      "head": "cf99680b8b895512432bdae53d2729c8e6a53b98",
+      "iteration": 177,
+      "train_games": 25440,
+      "new": 8
+    },
+    {
+      "head": "c061d19230a9cabda19929b4f8f43066d05d5e3c",
+      "iteration": 178,
+      "train_games": 25580,
+      "new": 8
+    },
+    {
+      "head": "6fbdcad156580d05e06fdebd9e20a54a78a54ae3",
+      "iteration": 179,
+      "train_games": 25720,
+      "new": 8
+    },
+    {
+      "head": "499f151ed096dbc2c9476a8348dfbaa2d714cb97",
+      "iteration": 180,
+      "train_games": 25860,
+      "new": 8
+    },
+    {
+      "head": "4a13570f437ff5a113b3491504f85122abde39b0",
+      "iteration": 181,
+      "train_games": 26000,
+      "new": 8
+    },
+    {
+      "head": "217afe57949c05dc576ebe7dfb8c084ada3351ab",
+      "iteration": 182,
+      "train_games": 26140,
+      "new": 8
+    },
+    {
+      "head": "a90c588f543c671c753e788f56b4caec936569a0",
+      "iteration": 183,
+      "train_games": 26280,
+      "new": 8
+    },
+    {
+      "head": "283d1e52aa68afa3d43743117685ac79e7a72e90",
+      "iteration": 184,
+      "train_games": 26420,
+      "new": 8
+    },
+    {
+      "head": "e96c99c839893457e3fdc0c9f02c35df8406186e",
+      "iteration": 185,
+      "train_games": 26560,
+      "new": 8
+    },
+    {
+      "head": "4e184bab275a667cbff11ecdef1becac880ee053",
+      "iteration": 186,
+      "train_games": 26700,
+      "new": 8
+    },
+    {
+      "head": "64fe08647c83fd05780da13328c673f273b14bc4",
+      "iteration": 187,
+      "train_games": 26840,
+      "new": 8
+    },
+    {
+      "head": "1fb6be9e6c9bbd799fa98703fa588ae7c27b49c6",
+      "iteration": 188,
+      "train_games": 26980,
+      "new": 8
+    },
+    {
+      "head": "f246139447a743217e6b82608e1f605d1fd77b26",
+      "iteration": 189,
+      "train_games": 27120,
+      "new": 8
+    },
+    {
+      "head": "ae87405e2bed30e4619133b9be34c4a5872d0a7d",
+      "iteration": 190,
+      "train_games": 27260,
+      "new": 8
+    },
+    {
+      "head": "c110bcfe6cb13f6ac3020aed05b2df8550ea9317",
+      "iteration": 191,
+      "train_games": 27400,
+      "new": 8
+    },
+    {
+      "head": "311226bbf908fcc8fa011bee5a46b77cb7f9715d",
+      "iteration": 192,
+      "train_games": 27540,
+      "new": 8
+    },
+    {
+      "head": "29b4084c13c09043a337057ae1c753a3d7f63185",
+      "iteration": 193,
+      "train_games": 27680,
+      "new": 8
+    },
+    {
+      "head": "47d67e6621e1c531096e12ab47f4713a0bd2f749",
+      "iteration": 194,
+      "train_games": 27820,
+      "new": 8
+    },
+    {
+      "head": "02074d14672518dfe46db189ca253887c6981f60",
+      "iteration": 195,
+      "train_games": 27960,
+      "new": 8
+    },
+    {
+      "head": "3e8c8a47d11943ec5f96b0eb943af9ac9a7ddfbb",
+      "iteration": 196,
+      "train_games": 28100,
+      "new": 8
+    },
+    {
+      "head": "d2c3362a95f6eb2441ca557192f90ca7d19521fc",
+      "iteration": 197,
+      "train_games": 28240,
+      "new": 8
+    },
+    {
+      "head": "d5c5debc722099575a71f2836ac65700478d9047",
+      "iteration": 198,
+      "train_games": 28380,
+      "new": 8
+    },
+    {
+      "head": "67e84cbd00f3d979cbf9e85e4c2b684ff4d6ef37",
+      "iteration": 199,
+      "train_games": 28520,
+      "new": 8
+    },
+    {
+      "head": "4af10d8489f80235f295dea46fcfce59f2033895",
+      "iteration": 200,
+      "train_games": 28660,
+      "new": 8
+    },
+    {
+      "head": "5215a23a3add3dc0f104209b43f4ff1891527848",
+      "iteration": 201,
+      "train_games": 28800,
+      "new": 8
+    },
+    {
+      "head": "8f33e9e0128a5f5db1c1b0b3ce107fd285dc89d1",
+      "iteration": 202,
+      "train_games": 28940,
+      "new": 8
+    },
+    {
+      "head": "e2676d9d3ec9a183d4aa96f36c5cb8d6d60b6629",
+      "iteration": 203,
+      "train_games": 29080,
+      "new": 8
+    },
+    {
+      "head": "f77db222eeaca223dd703c4648d3a2f729acce42",
+      "iteration": 204,
+      "train_games": 29220,
+      "new": 8
+    },
+    {
+      "head": "bee0bbf65365642dd71066a85ac2cf2892cde67b",
+      "iteration": 205,
+      "train_games": 29360,
+      "new": 8
+    },
+    {
+      "head": "f0a1cd97b5b3fc5a79e1096ffe8001cf1305e75c",
+      "iteration": 206,
+      "train_games": 29500,
+      "new": 8
+    },
+    {
+      "head": "1debfa2f57d1015e6706c2ab8ca7986a46e6e907",
+      "iteration": 207,
+      "train_games": 29640,
+      "new": 8
+    },
+    {
+      "head": "5d441c1e53903e7a576316305dca9d3efbac3774",
+      "iteration": 208,
+      "train_games": 29780,
+      "new": 8
+    },
+    {
+      "head": "8fed250b28426c6abad6820228cbe63762c71a9a",
+      "iteration": 209,
+      "train_games": 29920,
+      "new": 8
+    },
+    {
+      "head": "dcca8ff5d1e280f0282bcc3833c2ba9eb4165f65",
+      "iteration": 210,
+      "train_games": 30060,
+      "new": 8
+    },
+    {
+      "head": "f6810f3222001b275df548c0d2f74b6cd68c8d50",
+      "iteration": 211,
+      "train_games": 30200,
+      "new": 8
+    },
+    {
+      "head": "0c749cc670af4356677fbf659e9f66fc03e00e4e",
+      "iteration": 212,
+      "train_games": 30340,
+      "new": 8
+    },
+    {
+      "head": "94be8fc7cc781e8aa4ec8a232ada7e688d7be84f",
+      "iteration": 213,
+      "train_games": 30452,
+      "new": 8
+    },
+    {
+      "head": "c9186917a5c2c1a227b58e46ddcde9e24e8d4f9b",
+      "iteration": 214,
+      "train_games": 30564,
+      "new": 8
+    },
+    {
+      "head": "c87ceb95de8db12d82e0b8786542f9aabc5699b9",
+      "iteration": 215,
+      "train_games": 30676,
+      "new": 8
+    },
+    {
+      "head": "09c86283b883d44e9c6ab0b24fb66b0aee8db9e5",
+      "iteration": 216,
+      "train_games": 30788,
+      "new": 8
+    },
+    {
+      "head": "07e4969bd43ad3eff4b05f139e2577a38cc18883",
+      "iteration": 217,
+      "train_games": 30900,
+      "new": 8
+    },
+    {
+      "head": "309d5e1a4e37c3512043cd5f1c9f84b05fac5d42",
+      "iteration": 218,
+      "train_games": 31012,
+      "new": 8
+    },
+    {
+      "head": "1e3ec4523e4a2fe473088144b80cbb24ce9c998e",
+      "iteration": 219,
+      "train_games": 31124,
+      "new": 8
+    },
+    {
+      "head": "01bfe139997cf7722601223ac8a3785c2e92bc37",
+      "iteration": 220,
+      "train_games": 31236,
+      "new": 8
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+{
+  "roots": 18672,
+  "possible": 8757,
+  "actual": 8176,
+  "missed_loss": 156,
+  "scoring_required": 4746,
+  "max_forbidden": 284,
+  "max_needed": 3406
+}

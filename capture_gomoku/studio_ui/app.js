@@ -2196,6 +2196,32 @@
   }
 
   // ==================== Loading Replays & Import/Export ====================
+  // The theory reader passes only a position's move history, in the fragment.
+  // Validate the entire line before changing the current tree, including actions
+  // during CHOOSE_LINE, REMOVE and bonus turns.
+  function loadTheoryPosition() {
+    if (CFG.mode !== "static" || !location.hash.startsWith("#study=")) return;
+    const invalid = () => showToast("棋理链接中的棋谱无效，已保留开局", "warn");
+    if (location.hash.length > 4096) return invalid();
+    const params = new URLSearchParams(location.hash.slice(1));
+    const value = params.get("study");
+    if (!/^\d{1,3}(?:\.\d{1,3}){2,514}$/.test(value)) return invalid();
+    const [n, rb, rw, ...moves] = value.split(".").map(Number);
+    if (![7, 9, 11, 13, 15].includes(n) || rb < 1 || rw < 1 || rb > 225 || rw > 225) return invalid();
+    const state = new GameState(n, rb, rw);
+    for (const act of moves) {
+      if (state.done || !state.legalActions().includes(act)) return invalid();
+      state.step(act);
+    }
+    loadReplayObject({ n, rb, rw, moves });
+    const at = params.get("at") || "";
+    const link = $("btn-theory-link");
+    if (link && /^(?:lesson\/[a-z0-9]+\/\d+\/(?:all\/)?\d+|drill\/\d+)$/.test(at)) {
+      link.hash = at;
+      link.textContent = at.startsWith("lesson/") ? "返回棋例" : "返回练习";
+    }
+  }
+
   function loadReplayObject(g) {
     if (!g || typeof g !== "object") {
       showToast("棋谱格式无效", "err");
@@ -3016,6 +3042,14 @@
         a.style.textDecoration = "none";
         a.textContent = "← 看板";
         pillsBox.insertBefore(a, pillsBox.firstChild);
+        const theory = document.createElement("a");
+        theory.id = "btn-theory-link";
+        theory.href = new URL("theory/", a.href).href;
+        theory.className = "btn btn-sm";
+        theory.target = "_blank";
+        theory.rel = "noopener";
+        theory.textContent = "棋理研究";
+        a.after(theory);
       }
     }
     const resp = await fetch(CFG.modelsUrl);
@@ -3039,6 +3073,7 @@
     drawBoard();
     drawTree();
     drawChart();
+    loadTheoryPosition();
     connectWs();
   }
 

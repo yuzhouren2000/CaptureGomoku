@@ -1,0 +1,266 @@
+{
+  "11/25": {
+    "data": {
+      "equal": {
+        "games": 64,
+        "wins": 29,
+        "points": 29.0,
+        "captures": 11.234375,
+        "nopoints": 3,
+        "firstwin": 0.5737704918032787,
+        "ties": 14,
+        "mean_margin": 0.359375,
+        "avg_len": 112.484375
+      },
+      "B+1": {
+        "games": 64,
+        "wins": 59,
+        "points": 59.0,
+        "captures": 9.15625,
+        "nopoints": 8,
+        "firstwin": 0.48214285714285715,
+        "ties": 22,
+        "mean_margin": 0.84375,
+        "avg_len": 101.984375,
+        "vs_base": {
+          "n": 32,
+          "a": 0.921875,
+          "b": 0.453125,
+          "delta": 0.46875,
+          "ci": [
+            0.34375,
+            0.59375
+          ],
+          "positive": 25,
+          "negative": 1,
+          "tied": 6,
+          "sign_test": 8.046627044677734e-07
+        }
+      },
+      "W+1": {
+        "games": 64,
+        "wins": 22,
+        "points": 22.0,
+        "captures": 12.1875,
+        "nopoints": 1,
+        "firstwin": 0.3333333333333333,
+        "ties": 9,
+        "mean_margin": -0.28125,
+        "avg_len": 118.625,
+        "vs_base": {
+          "n": 32,
+          "a": 0.34375,
+          "b": 0.453125,
+          "delta": -0.109375,
+          "ci": [
+            -0.265625,
+            0.0625
+          ],
+          "positive": 9,
+          "negative": 15,
+          "tied": 8,
+          "sign_test": 0.30745625495910645
+        }
+      }
+    },
+    "n_unique": 32
+  },
+  "13/32": {
+    "data": {
+      "equal": {
+        "games": 64,
+        "wins": 32,
+        "points": 32.0,
+        "captures": 21.578125,
+        "nopoints": 0,
+        "firstwin": 0.578125,
+        "ties": 5,
+        "mean_margin": 0.109375,
+        "avg_len": 185.859375
+      },
+      "B+1": {
+        "games": 64,
+        "wins": 53,
+        "points": 53.0,
+        "captures": 21.640625,
+        "nopoints": 2,
+        "firstwin": 0.5967741935483871,
+        "ties": 16,
+        "mean_margin": 0.921875,
+        "avg_len": 189.265625,
+        "vs_base": {
+          "n": 32,
+          "a": 0.828125,
+          "b": 0.5,
+          "delta": 0.328125,
+          "ci": [
+            0.1875,
+            0.46875
+          ],
+          "positive": 16,
+          "negative": 1,
+          "tied": 15,
+          "sign_test": 0.000274658203125
+        }
+      },
+      "W+1": {
+        "games": 64,
+        "wins": 18,
+        "points": 18.0,
+        "captures": 21.15625,
+        "nopoints": 0,
+        "firstwin": 0.359375,
+        "ties": 10,
+        "mean_margin": -0.40625,
+        "avg_len": 186.171875,
+        "vs_base": {
+          "n": 32,
+          "a": 0.28125,
+          "b": 0.5,
+          "delta": -0.21875,
+          "ci": [
+            -0.359375,
+            -0.0625
+          ],
+          "positive": 6,
+          "negative": 20,
+          "tied": 6,
+          "sign_test": 0.009355306625366211
+        }
+      }
+    },
+    "n_unique": 32
+  },
+  "7/15": {
+    "data": {
+      "equal": {
+        "games": 64,
+        "wins": 0,
+        "points": 0.0,
+        "captures": 0.03125,
+        "nopoints": 62,
+        "firstwin": 1.0,
+        "ties": 62,
+        "mean_margin": -0.03125,
+        "avg_len": 30.0625
+      },
+      "B+1": {
+        "games": 64,
+        "wins": 64,
+        "points": 64.0,
+        "captures": 0.109375,
+        "nopoints": 58,
+        "firstwin": 1.0,
+        "ties": 58,
+        "mean_margin": 0.109375,
+        "avg_len": 31.21875,
+        "vs_base": {
+          "n": 32,
+          "a": 1.0,
+          "b": 0.0,
+          "delta": 1.0,
+          "ci": [
+            1.0,
+            1.0
+          ],
+          "positive": 32,
+          "negative": 0,
+          "tied": 0,
+          "sign_test": 4.656612873077393e-10
+        }
+      },
+      "W+1": {
+        "games": 64,
+        "wins": 1,
+        "points": 1.0,
+        "captures": 0.0625,
+        "nopoints": 62,
+        "firstwin": 0.5,
+        "ties": 62,
+        "mean_margin": 0.0,
+        "avg_len": 30.296875,
+        "vs_base": {
+          "n": 32,
+          "a": 0.015625,
+          "b": 0.0,
+          "delta": 0.015625,
+          "ci": [
+            0.0,
+            0.046875
+          ],
+          "positive": 1,
+          "negative": 0,
+          "tied": 31,
+          "sign_test": 1.0
+        }
+      }
+    },
+    "n_unique": 32
+  },
+  "9/20": {
+    "data": {
+      "equal": {
+        "games": 64,
+        "wins": 23,
+        "points": 23.0,
+        "captures": 5.953125,
+        "nopoints": 2,
+        "firstwin": 0.5,
+        "ties": 24,
+        "mean_margin": -0.015625,
+        "avg_len": 72.375
+      },
+      "B+1": {
+        "games": 64,
+        "wins": 50,
+        "points": 50.0,
+        "captures": 4.671875,
+        "nopoints": 6,
+        "firstwin": 0.4827586206896552,
+        "ties": 23,
+        "mean_margin": 0.359375,
+        "avg_len": 65.765625,
+        "vs_base": {
+          "n": 32,
+          "a": 0.78125,
+          "b": 0.359375,
+          "delta": 0.421875,
+          "ci": [
+            0.265625,
+            0.5625
+          ],
+          "positive": 22,
+          "negative": 1,
+          "tied": 9,
+          "sign_test": 5.7220458984375e-06
+        }
+      },
+      "W+1": {
+        "games": 64,
+        "wins": 23,
+        "points": 23.0,
+        "captures": 5.609375,
+        "nopoints": 1,
+        "firstwin": 0.4603174603174603,
+        "ties": 18,
+        "mean_margin": -0.015625,
+        "avg_len": 71.015625,
+        "vs_base": {
+          "n": 32,
+          "a": 0.359375,
+          "b": 0.359375,
+          "delta": 0.0,
+          "ci": [
+            -0.15625,
+            0.15625
+          ],
+          "positive": 7,
+          "negative": 8,
+          "tied": 17,
+          "sign_test": 1.0
+        }
+      }
+    },
+    "n_unique": 20
+  }
+}

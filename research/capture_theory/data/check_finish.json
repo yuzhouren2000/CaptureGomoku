@@ -1,0 +1,35 @@
+{
+  "checks": {
+    "0": {
+      "roots": 7942,
+      "edges": 1230260,
+      "leaves": 1230260,
+      "nonmax": 0
+    },
+    "1": {
+      "roots": 5108,
+      "edges": 32629929,
+      "leaves": 32437913,
+      "nonmax": 16
+    },
+    "2": {
+      "roots": 512,
+      "edges": 128205411,
+      "leaves": 127449524,
+      "nonmax": 131
+    },
+    "3": {
+      "roots": 32,
+      "edges": 476524937,
+      "leaves": 473967639,
+      "nonmax": 16
+    }
+  },
+  "total": {
+    "roots": 13594,
+    "edges": 638590537,
+    "leaves": 635085336,
+    "nonmax": 163
+  },
+  "failed": 0
+}

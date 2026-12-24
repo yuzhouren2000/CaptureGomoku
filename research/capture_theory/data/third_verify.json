@@ -1,0 +1,15 @@
+{
+  "firsts": 96325,
+  "possible_blocks": 1274243,
+  "seconds_tested": 128422925,
+  "all_denials": 16183046,
+  "scoring_responses": 8966,
+  "quiet_responses": 16174080,
+  "losing_roots": 584,
+  "roots": 723,
+  "winning_roots": 102,
+  "quick_replies": 12213,
+  "cover_replies": 2195741,
+  "late_replies": 861833,
+  "unresolved": 37
+}

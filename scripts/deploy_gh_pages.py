@@ -1,4 +1,4 @@
-"""Stage or deploy CaptureGomoku Studio to GitHub Pages (gh-pages branch)."""
+"""Stage or deploy the dashboard, Studio and the theory reader on GitHub Pages."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ ROOT_DIR = Path(__file__).resolve().parents[1]
 DOCS_DIR = ROOT_DIR / "docs"
 UI_DIR = ROOT_DIR / "capture_gomoku" / "studio_ui"
 ONNX_DIR = ROOT_DIR / "models_onnx"
+THEORY_HTML = ROOT_DIR / "research" / "capture_theory" / "study.html"
 
 
 def _asset_version() -> str:
@@ -42,6 +43,13 @@ def build_studio_index(src_html: Path, dst_html: Path) -> None:
     dst_html.write_text(html, encoding="utf-8")
 
 
+def populate_theory(site_dir: Path) -> None:
+    # The prebuilt reader has no runtime model or Python dependencies.
+    target = site_dir / "theory"
+    target.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(THEORY_HTML, target / "index.html")
+
+
 def populate_site(site_dir: Path, data_dir: Path | None = None) -> None:
     if not (ONNX_DIR / "manifest.json").exists():
         raise FileNotFoundError(f"Missing ONNX models in {ONNX_DIR}; run scripts/export_onnx_models.py first")
@@ -51,6 +59,7 @@ def populate_site(site_dir: Path, data_dir: Path | None = None) -> None:
     shutil.copy2(DOCS_DIR / "index.html", site_dir / "index.html")
     shutil.copy2(DOCS_DIR / "app.js", site_dir / "app.js")
     shutil.copy2(DOCS_DIR / "style.css", site_dir / "style.css")
+    populate_theory(site_dir)
     nojekyll = DOCS_DIR / ".nojekyll"
     if nojekyll.exists():
         shutil.copy2(nojekyll, site_dir / ".nojekyll")

@@ -1,0 +1,66 @@
+{
+  "215-0-specific": {
+    "n": 8,
+    "hit": 4,
+    "collected": 2,
+    "enough": 5,
+    "root": 0.7598113352432847,
+    "median": 0.8327890411019325
+  },
+  "215-64-specific": {
+    "n": 8,
+    "hit": 4,
+    "collected": 2,
+    "enough": 5,
+    "root": 0.699656413285993,
+    "median": 0.8541742349043489
+  },
+  "215-512-specific": {
+    "n": 8,
+    "hit": 5,
+    "collected": 3,
+    "enough": 5,
+    "root": 0.8192414040750009,
+    "median": 0.871913512761239
+  },
+  "215-2048-specific": {
+    "n": 8,
+    "hit": 7,
+    "collected": 4,
+    "enough": 7,
+    "root": 0.8860572933699586,
+    "median": 0.8900545615324518
+  },
+  "220-0-specific": {
+    "n": 8,
+    "hit": 4,
+    "collected": 2,
+    "enough": 5,
+    "root": 0.7988287578336895,
+    "median": 0.8467286489903927
+  },
+  "220-64-specific": {
+    "n": 8,
+    "hit": 4,
+    "collected": 2,
+    "enough": 4,
+    "root": 0.7204732598620467,
+    "median": 0.8591487018857151
+  },
+  "220-512-specific": {
+    "n": 8,
+    "hit": 5,
+    "collected": 3,
+    "enough": 5,
+    "root": 0.8419253948814003,
+    "median": 0.8710254746547434
+  },
+  "220-2048-specific": {
+    "n": 8,
+    "hit": 6,
+    "collected": 4,
+    "enough": 6,
+    "root": 0.896284996490067,
+    "median": 0.9079089888327871
+  }
+}

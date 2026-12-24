@@ -1,0 +1,22 @@
+{
+  "attack": {
+    "reply_cases": 19300,
+    "roots": 550,
+    "lost_by_no_fork": 482,
+    "has_fork": 68,
+    "forced_win_found": 68,
+    "played_proof_opening": 68,
+    "converted_given_proof": 68,
+    "unclassified": 0,
+    "found_without_enemy_fours": 23
+  },
+  "defence": {
+    "roots": 4911,
+    "possible": 3144,
+    "checks": {
+      "replies": 235028,
+      "blocks": 7126,
+      "roots": 1417
+    }
+  }
+}
