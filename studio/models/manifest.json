@@ -178,5 +178,24 @@
     "n_params": 3028060,
     "onnx_file": "lv10.onnx",
     "onnx_size_mb": 5.98
+  },
+  {
+    "id": "trad_v10",
+    "level": 11,
+    "name": "纯C++17无NN引擎 (trad_v10)",
+    "short_name": "Trad v10",
+    "elo": 2650.0,
+    "run": "pure_trad_cpp17",
+    "iter": 10,
+    "desc": "零神经网络纯C++17传统引擎 (Bitboard + PVS + VCF/VCT + 堡垒棋理, 93KB WASM, ≤460ms)",
+    "file": "cg_trad_wasm.js",
+    "size_mb": 0.09,
+    "has_ownership": false,
+    "has_opp_policy": false,
+    "ckpt_iter": 10,
+    "n_params": 48,
+    "engine_type": "wasm_trad",
+    "onnx_file": "cg_trad_wasm.js",
+    "onnx_size_mb": 0.09
   }
 ]

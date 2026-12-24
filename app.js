@@ -1139,9 +1139,9 @@
           <div class="kpi-sub">${L.score_9x9_combined} · 8po 峰值 ${L.score_8po_peak}</div>
         </div>
         <div class="kpi-card">
-          <div class="kpi-label">区块验证精度 (Value / Policy)</div>
-          <div class="kpi-value accent-amber">Sign ${L.val_sign_acc}%</div>
-          <div class="kpi-sub">15×15 R²=${L.val_r2_15x15} · Place Top-5=${L.place_top5}% · Rem Top-5=${L.remove_top5}%</div>
+          <div class="kpi-label">${L.kpi3_label || "区块验证精度 (Value / Policy)"}</div>
+          <div class="kpi-value accent-amber">${L.kpi3_value || ("Sign " + L.val_sign_acc + "%")}</div>
+          <div class="kpi-sub">${L.kpi3_sub || ("15×15 R²=" + L.val_r2_15x15 + " · Place Top-5=" + L.place_top5 + "% · Rem Top-5=" + L.remove_top5 + "%")}</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-label">双线程搜索吞吐 (节点/步)</div>

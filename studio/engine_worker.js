@@ -647,6 +647,88 @@
   }
 
   // ==================== Node & Live MCTS Engine ====================
+
+  // ==================== Pure C++17 Zero-NN WASM Engine Runner ====================
+  function isTradModel(modelId) {
+    return typeof modelId === "string" && modelId.startsWith("trad_");
+  }
+
+  class WasmTradRunner {
+    constructor(postFn) {
+      this.post = postFn || (() => {});
+      this.mod = null;
+      this.loading = null;
+      this.modelsBase = "./models/";
+    }
+
+    async ensureLoaded(modelsBase) {
+      if (modelsBase) {
+        this.modelsBase = modelsBase.endsWith("/") ? modelsBase : (modelsBase + "/");
+      }
+      if (this.mod) return this.mod;
+      if (this.loading) return this.loading;
+      this.loading = (async () => {
+        this.post({ type: "model_loading", model_id: "trad_v10", stage: "wasm", pct: 30 });
+        let factory = null;
+        if (typeof importScripts === "function") {
+          importScripts(this.modelsBase + "cg_trad_wasm.js");
+          factory = globalScope.createCGTradWasm;
+        } else if (typeof require === "function") {
+          factory = require("./models/cg_trad_wasm.js");
+        }
+        if (typeof factory !== "function") {
+          throw new Error("Failed to load cg_trad_wasm.js");
+        }
+        this.mod = await factory();
+        this.post({ type: "model_loading", model_id: "trad_v10", stage: "ready", pct: 100 });
+        return this.mod;
+      })();
+      try {
+        return await this.loading;
+      } catch (e) {
+        this.loading = null;
+        throw e;
+      }
+    }
+
+    clear() {
+      if (this.mod) this.mod._cg_wasm_clear();
+    }
+
+    async search(state, timeMs = 460, modelsBase = null) {
+      const M = await this.ensureLoaded(modelsBase);
+      const ptr = M._cg_wasm_board_ptr();
+      const nn = state.n * state.n;
+      for (let i = 0; i < nn; i++) {
+        M.HEAP8[ptr + i] = state.board[i] | 0;
+      }
+      const t0 = Date.now();
+      const mv = M._cg_wasm_search(
+        state.n | 0,
+        state.init_rb | 0,
+        state.init_rw | 0,
+        state.to_play | 0,
+        state.phase | 0,
+        state.reserve_black | 0,
+        state.reserve_white | 0,
+        state.last_place_idx | 0,
+        (state.candidate_lines_mask >>> 0),
+        state.is_bonus_move ? 1 : 0,
+        state.chain_length | 0,
+        state.ply | 0,
+        Math.max(15, Math.min(460, timeMs | 0))
+      );
+      const elapsedMs = Math.max(1, Date.now() - t0);
+      const depth = M._cg_wasm_last_depth();
+      const nodes = M._cg_wasm_last_nodes();
+      const score = M._cg_wasm_last_score();
+      const winCur = score >= 800000 ? 0.999 : (score <= -800000 ? 0.001 : sigmoid(score / 600.0));
+      const winBlack = state.to_play === BLACK ? winCur : (1.0 - winCur);
+      const diffBlack = clamp((state.to_play === BLACK ? score : -score) / 240.0, -30, 30);
+      return { action: mv, depth, nodes, score, winCur, winBlack, diffBlack, elapsedMs };
+    }
+  }
+
   class MCTSNode {
     constructor(parent, action, toPlay, prior, state = null) {
       this.parent = parent;
@@ -709,6 +791,8 @@
       this.root = null;
       this._eval_count = 0;
       this._eval_start_time = Date.now();
+      this._tradRunner = new WasmTradRunner(registry && registry.post ? registry.post : null);
+      this._tradRes = null;
     }
 
     async setPosition(state, modelId, suw = 0.15) {
@@ -754,6 +838,19 @@
       this._eval_start_time = Date.now();
       const root = new MCTSNode(null, -1, state.to_play, 1.0, state.clone());
       this.root = root;
+      this._tradRes = null;
+      if (isTradModel(modelId)) {
+        if (!state.done) {
+          const res = await this._tradRunner.search(state, 180, this.registry ? this.registry.modelsBase : "./models/");
+          this._tradRes = res;
+          root.visits = Math.max(1, res.nodes);
+          root.raw_win_cur = res.winCur;
+          root.pred_diff_cur = res.diffBlack * state.to_play;
+          root.value_sum = (2.0 * res.winCur - 1.0) * root.visits;
+          this._eval_count = res.nodes;
+        }
+        return;
+      }
       if (!state.done) {
         try {
           await this.evaluateNodes([root]);
@@ -945,6 +1042,19 @@
     }
 
     async stepBatch(batchSize = null, cPuct = 1.5, fpuReduction = 0.25) {
+      if (isTradModel(this.model_id)) {
+        if (this.root && !this.root.state.done && (!this._tradRes || !this._tradRes.deepDone)) {
+          const res = await this._tradRunner.search(this.root.state, 460, this.registry ? this.registry.modelsBase : "./models/");
+          res.deepDone = true;
+          this._tradRes = res;
+          this.root.visits = Math.max(100000, res.nodes);
+          this.root.raw_win_cur = res.winCur;
+          this.root.pred_diff_cur = res.diffBlack * this.root.state.to_play;
+          this.root.value_sum = (2.0 * res.winCur - 1.0) * this.root.visits;
+          this._eval_count = res.nodes;
+        }
+        return 0;
+      }
       if (this.root === null || this.root.state === null || this.root.state.done) return 0;
       const rootRef = this.root;
       const maxBs = (this.registry && this.registry.currentBackend === "webgpu" && this.registry.webgpuBatchSize === 1) ? 1 : Infinity;
@@ -1026,6 +1136,63 @@
 
     snapshot(topK = 15, pvMaxLen = 10, includeHeatmaps = true) {
       const root = this.root;
+      if (isTradModel(this.model_id) && root && root.state) {
+        const st = root.state;
+        const n = st.n, nn = n * n;
+        const res = this._tradRes;
+        const winBlack = st.done
+          ? (st.winner === BLACK ? 1.0 : (st.winner === WHITE ? 0.0 : 0.5))
+          : (res ? res.winBlack : 0.5);
+        const winCur = res ? res.winCur : 0.5;
+        const diffBlack = res ? res.diffBlack : 0.0;
+        const nodes = res ? res.nodes : 0;
+        const eps = res ? Math.round((nodes / (res.elapsedMs / 1000.0)) * 10) / 10 : 0.0;
+        const candidates = [];
+        if (res && res.action >= 0 && !st.done) {
+          const act = res.action;
+          const lbl = actionLabel(act, n, st.phase, st.last_place_idx);
+          const coords = st.phase === PHASE_CHOOSE_LINE ? lineCoordsFor(act, n, st.phase, st.last_place_idx) : null;
+          candidates.push({
+            action: act,
+            label: `${lbl} (d=${res.depth})`,
+            r: act < nn ? Math.floor(act / n) : -1,
+            c: act < nn ? (act % n) : -1,
+            line_coords: coords,
+            visits: nodes,
+            visit_share: 1.0,
+            winrate_cur: Math.round(winCur * 10000) / 10000,
+            winrate_black: Math.round(winBlack * 10000) / 10000,
+            winrate_loss: 0.0,
+            prior: 1.0,
+            lcb: 1.0,
+            score_diff_black: Math.round(diffBlack * 100) / 100,
+            pv: [act],
+            pv_labels: [lbl],
+          });
+        }
+        return {
+          model_id: this.model_id,
+          to_play: st.to_play,
+          n: st.n,
+          phase: st.phase,
+          done: st.done,
+          visits: nodes,
+          raw_win_black: Math.round(winBlack * 10000) / 10000,
+          mcts_win_black: Math.round(winBlack * 10000) / 10000,
+          pred_diff_black: Math.round(diffBlack * 100) / 100,
+          pred_rem: 0.0,
+          evals_per_sec: eps,
+          candidates,
+          main_pv: candidates.length ? candidates[0].pv : [],
+          main_pv_labels: candidates.length ? candidates[0].pv_labels : [],
+          raw_policy: null,
+          raw_line_policy: null,
+          ownership: null,
+          opp_policy: null,
+          has_ownership: false,
+          has_opp_policy: false,
+        };
+      }
       const st = root.state;
       const n = st.n;
       const nn = n * n;
@@ -1181,6 +1348,35 @@
 
     async chooseMove(state, modelId, numSims = 128, temperature = 0.0, suw = 0.15, seed = 42, isCancelled = null) {
       if (state.done) return { error: "Game is already finished" };
+      if (isTradModel(modelId)) {
+        const res = await this._tradRunner.search(state, 460, this.registry ? this.registry.modelsBase : "./models/");
+        const act = (res.action >= 0) ? res.action : state.legalActions()[0];
+        const lbl = actionLabel(act, state.n, state.phase, state.last_place_idx);
+        const nn = state.n * state.n;
+        const cand = {
+          action: act,
+          label: `${lbl} (d=${res.depth})`,
+          r: act < nn ? Math.floor(act / state.n) : -1,
+          c: act < nn ? (act % state.n) : -1,
+          visits: res.nodes,
+          visit_share: 1.0,
+          winrate_cur: Math.round(res.winCur * 10000) / 10000,
+          winrate_black: Math.round(res.winBlack * 10000) / 10000,
+          winrate_loss: 0.0,
+          prior: 1.0,
+          score_diff_black: Math.round(res.diffBlack * 100) / 100,
+          pv: [act],
+          pv_labels: [lbl],
+        };
+        return {
+          action: act,
+          label: lbl,
+          winrate_black: Math.round(res.winBlack * 10000) / 10000,
+          score_diff_black: Math.round(res.diffBlack * 100) / 100,
+          visits: res.nodes,
+          top_candidates: [cand],
+        };
+      }
       if (modelId === "heuristic") {
         const heur = new HeuristicPlayer(seed);
         const act = heur.selectAction(state);
@@ -1702,6 +1898,7 @@
     }
 
     async getSession(modelId) {
+      if (isTradModel(modelId)) return { session: null, backend: 'wasm_trad', meta: this.byId[modelId] || { id: modelId } };
       if (this.sessions.has(modelId)) {
         const entry = this.sessions.get(modelId);
         this.sessions.delete(modelId);
