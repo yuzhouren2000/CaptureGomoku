@@ -4,6 +4,10 @@
 const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict');
 const {GameState}=require('../../capture_gomoku/studio_ui/engine_worker.js');
 const html=fs.readFileSync(path.join(__dirname,'study.html'),'utf8');
+const essay=html.split('<article id="article">')[1].split('</article>')[0];
+assert(!essay.includes('#drill/'));
+assert.equal(essay.match(/class="diagramLink"/g).length,8);
+for(const section of ['opening','middle','match','1','10','methods'])assert(essay.includes('data-key="'+section+'"'));
 const {lessons,games,drills}=JSON.parse(html.split('<script id="source" type="application/json">')[1].split('</script>')[0]);
 function replay(g,moves){
   const s=new GameState(g.n,g.rb,g.rw);
@@ -131,5 +135,9 @@ for(const d of drills) {
   }
 }
 assert.equal(lessons.length,new Set(lessons.map(l=>l.id)).size);
+for (const link of essay.matchAll(/href="#lesson\/(\w+)(?:\/(\d+)\/(\d+))?"/g)){
+  const route=lessons.find(l=>l.id===link[1]).routes[Number(link[2]||0)];
+  assert(route.frames[Number(link[3]||0)],link[0]);
+}
 assert.equal(drills.length,384);assert.equal(wins,256);assert.equal(three,64);assert.equal(defences,3712);
 console.log({lessons:lessons.length,records:Object.keys(games).length,routes,frames,drills:drills.length,tested,wins,replies:wins*56,three,defences});

@@ -1,12 +1,10 @@
 # 连五收子棋理研究
 
-[进入棋理研究](https://yuzhouren2000.github.io/CaptureGomoku/theory/) · [棋理全文](https://yuzhouren2000.github.io/CaptureGomoku/theory/#read) · [七路证明](https://yuzhouren2000.github.io/CaptureGomoku/theory/#read/10) · [两子题](https://yuzhouren2000.github.io/CaptureGomoku/theory/#drill/1) · [三子题](https://yuzhouren2000.github.io/CaptureGomoku/theory/#drill/321)
+[棋理研究](https://yuzhouren2000.github.io/CaptureGomoku/theory/) · [布局](https://yuzhouren2000.github.io/CaptureGomoku/theory/#read/opening) · [中盘](https://yuzhouren2000.github.io/CaptureGomoku/theory/#read/middle) · [一局复盘](https://yuzhouren2000.github.io/CaptureGomoku/theory/#read/match) · [七路证明](https://yuzhouren2000.github.io/CaptureGomoku/theory/#read/10)
 
-点棋盘下的“在分析室打开”可从当前步骤继续试下。局面由棋序重建，选线、提子、奖励着和分支都会保留。在线版底部可下载单文件离线版。
+[研究全文](REPORT.md) 从规则推导布局与中盘的局部结论，再用独立枚举、棋谱追踪与模型对照检验。胜负证明、强制收五、对局观察和网络偏好有不同的适用范围。没有修改原游戏规则、权重和训练流程。
 
-直接用浏览器打开 [study.html](study.html)。单文件含 23 个棋例、47 条路线、320 道两子题、64 道三子题和 [研究全文](REPORT.md)，离线可用。棋谱坐标从左上 A1 起，包含 I。可导出当前棋序供原项目 Studio 载入。
-
-推荐从 [有五不收](study.html#lesson/wait)、[唯一胜点](study.html#lesson/fork)、[七连收](study.html#lesson/seven) 开始。报告第十章给出七路证明的条件及首应表。未修改原游戏规则、权重和训练流程。
+用浏览器打开 [study.html](study.html) 即可离线阅读图文。点插图可看原谱与分支，从棋盘下方进入 Studio 继续推演，亦可导出棋谱。坐标从左上 A1 起，字母包含 I。旧版分享过的局面链接仍可打开。
 
 ## 快速核验
 
@@ -29,6 +27,10 @@ bash research/capture_theory/verify7.sh
 | 四种设置的新对局 | [768 局棋谱](data/clock_complete.json.gz)、[逐局表](data/clock_complete.csv)、[按开局配对](data/clock_complete_stats.json) |
 | 残局与漏着 | [两子](data/two_stats.json)、[三子](data/third_stats.json)、[三子复查](data/third_verify.json)、[最后一子](data/finish_stats.json)、[七连收](data/seven.json) |
 | 开局 | [首着与搜索分](data/openings.csv)、[几何分布](data/geometry.json) |
+| 三子与收五的局部推导 | [独立枚举](verify_shapes.py)、[引擎验证记录](data/verified_shapes.json) |
+| 第一组四 | [逐局追踪](data/continuity.csv.gz)、[分层汇总](data/continuity.json) |
+| 同盘棋形 | [八向平均策略](data/shape_policy.json.gz)、[配对结果](data/shape_summary.json) |
+| 布局和中盘 | [实战分期](data/stage_history.json)、[192 个对照局面](data/development.csv)、[配对汇总](data/development_stats.json)、[逐局搜索](data/development.json.gz)、[21 处加深复查](data/development_depth.json.gz) |
 
 CSV 中 gid 是恢复棋局的零起编号，i 或 k 是给定棋局此前已完成的动作数。JSON.GZ 为 gzip 压缩的 JSON。四组新对局取 arena.py 的 clock_jobs 前四种设置各 32 批，完整交叉两版权重、32 个开局和三种额度。其余未完成批次的缓存留在本机 runs/capture_theory 下，未作胜率统计。
 
@@ -44,6 +46,12 @@ for file in assets network collect recover patterns; do python "$d/$file.py"; do
 python "$d/compute.py" open confirm
 python "$d/intervene.py" stock compare
 python "$d/outcomes.py" compare
+python "$d/verify_shapes.py"
+python "$d/continuity.py"
+python "$d/shape_policy.py" run
+python "$d/stage_history.py"
+python "$d/development.py" run
+python "$d/review_development.py" run
 ```
 
-重建网页需保留本目录的 data 成果并已恢复 runs/capture_theory/recent.json.gz。执行 `python research/capture_theory/build_reader.py`。配对实验和证明的脚本各自独立，整套重新运算需较长时间。仅阅读、核验网页棋谱或复算七路无需下载训练材料。
+重建网页需保留本目录的 data 成果并已恢复 runs/capture_theory/recent.json.gz。执行 `python research/capture_theory/build_reader.py`。配对实验和证明的脚本各自独立，整套重新运算需较长时间。上述带 run 的命令去掉 run 后会读取留存的搜索结果。仅阅读、核验网页棋谱或复算七路无需下载训练材料。

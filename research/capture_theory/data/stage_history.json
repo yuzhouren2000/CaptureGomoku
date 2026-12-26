@@ -1,0 +1,292 @@
+{
+  "single": {
+    "all": {
+      "n": 1620,
+      "blocked": 249,
+      "ignored": 1371,
+      "followed": 68,
+      "double": 168
+    },
+    "max2": {
+      "n": 205,
+      "blocked": 66,
+      "ignored": 139,
+      "followed": 4,
+      "double": 10
+    },
+    "link": {
+      "n": 271,
+      "blocked": 90,
+      "ignored": 181,
+      "followed": 6,
+      "double": 30
+    },
+    "max0": {
+      "n": 712,
+      "blocked": 58,
+      "ignored": 654,
+      "followed": 41,
+      "double": 80
+    },
+    "low": {
+      "n": 1349,
+      "blocked": 159,
+      "ignored": 1190,
+      "followed": 62,
+      "double": 138
+    },
+    "max1": {
+      "n": 637,
+      "blocked": 101,
+      "ignored": 536,
+      "followed": 21,
+      "double": 58
+    },
+    "max3": {
+      "n": 66,
+      "blocked": 24,
+      "ignored": 42,
+      "followed": 2,
+      "double": 20
+    }
+  },
+  "progression": {
+    "5": {
+      "n": 4302,
+      "near": 1417,
+      "far": 1141,
+      "pair": 1285,
+      "four": 150,
+      "cut": 1545,
+      "both": 395,
+      "bridge": 1450
+    },
+    "13": {
+      "n": 4259,
+      "near": 1718,
+      "far": 930,
+      "pair": 2242,
+      "four": 605,
+      "cut": 2328,
+      "both": 1061,
+      "bridge": 2364
+    },
+    "21": {
+      "n": 4165,
+      "near": 1465,
+      "far": 1259,
+      "pair": 2654,
+      "four": 1032,
+      "cut": 2211,
+      "both": 1187,
+      "bridge": 2587
+    },
+    "31": {
+      "n": 3785,
+      "near": 1038,
+      "far": 1701,
+      "pair": 2837,
+      "four": 1488,
+      "cut": 1833,
+      "both": 1172,
+      "bridge": 2591
+    }
+  },
+  "first": {
+    "24": {
+      "n": 218,
+      "scored": 218,
+      "percentiles": [
+        42.0,
+        43.0,
+        44.0
+      ]
+    },
+    "25": {
+      "n": 187,
+      "scored": 187,
+      "percentiles": [
+        44.0,
+        45.0,
+        46.0
+      ]
+    },
+    "26": {
+      "n": 230,
+      "scored": 230,
+      "percentiles": [
+        46.0,
+        47.0,
+        48.0
+      ]
+    },
+    "27": {
+      "n": 206,
+      "scored": 205,
+      "percentiles": [
+        47.0,
+        49.0,
+        49.0
+      ]
+    },
+    "28": {
+      "n": 194,
+      "scored": 194,
+      "percentiles": [
+        49.0,
+        51.0,
+        51.0
+      ]
+    },
+    "29": {
+      "n": 204,
+      "scored": 204,
+      "percentiles": [
+        51.0,
+        53.0,
+        53.0
+      ]
+    },
+    "30": {
+      "n": 204,
+      "scored": 204,
+      "percentiles": [
+        53.0,
+        55.0,
+        55.0
+      ]
+    },
+    "31": {
+      "n": 189,
+      "scored": 189,
+      "percentiles": [
+        53.0,
+        56.0,
+        57.0
+      ]
+    },
+    "32": {
+      "n": 198,
+      "scored": 198,
+      "percentiles": [
+        54.25,
+        57.0,
+        59.0
+      ]
+    },
+    "33": {
+      "n": 209,
+      "scored": 209,
+      "percentiles": [
+        56.0,
+        59.0,
+        61.0
+      ]
+    },
+    "34": {
+      "n": 197,
+      "scored": 197,
+      "percentiles": [
+        53.0,
+        60.0,
+        63.0
+      ]
+    },
+    "35": {
+      "n": 197,
+      "scored": 197,
+      "percentiles": [
+        56.0,
+        63.0,
+        65.0
+      ]
+    },
+    "36": {
+      "n": 207,
+      "scored": 207,
+      "percentiles": [
+        49.0,
+        63.0,
+        66.0
+      ]
+    },
+    "37": {
+      "n": 216,
+      "scored": 216,
+      "percentiles": [
+        49.75,
+        63.0,
+        67.0
+      ]
+    },
+    "38": {
+      "n": 193,
+      "scored": 193,
+      "percentiles": [
+        46.0,
+        62.0,
+        69.0
+      ]
+    },
+    "39": {
+      "n": 210,
+      "scored": 210,
+      "percentiles": [
+        47.25,
+        61.0,
+        70.0
+      ]
+    },
+    "40": {
+      "n": 220,
+      "scored": 220,
+      "percentiles": [
+        44.75,
+        59.0,
+        71.0
+      ]
+    },
+    "41": {
+      "n": 185,
+      "scored": 185,
+      "percentiles": [
+        45.0,
+        57.0,
+        67.0
+      ]
+    },
+    "42": {
+      "n": 228,
+      "scored": 228,
+      "percentiles": [
+        41.0,
+        53.0,
+        66.0
+      ]
+    },
+    "43": {
+      "n": 204,
+      "scored": 204,
+      "percentiles": [
+        37.0,
+        50.0,
+        63.0
+      ]
+    },
+    "44": {
+      "n": 206,
+      "scored": 206,
+      "percentiles": [
+        36.25,
+        50.0,
+        61.75
+      ]
+    }
+  },
+  "after": {
+    "n": 1214,
+    "replace": 1179,
+    "continue_chain": 69,
+    "kept": 1111
+  }
+}

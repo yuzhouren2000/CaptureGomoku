@@ -1,0 +1,115 @@
+{
+  "eligible": 4302,
+  "ready": 4302,
+  "all": {
+    "n": 4301,
+    "same_side": 2099,
+    "same_four": 432,
+    "opening": 2161,
+    "first_won": 2150,
+    "live": 2724,
+    "live_delay": 33.0,
+    "live_repeat": 2564,
+    "live_went_elsewhere": 938,
+    "live_other_side": 1354,
+    "formed": [
+      12.0,
+      16.0,
+      22.0
+    ],
+    "first_capture": [
+      45.0,
+      53.0,
+      61.0
+    ],
+    "gap": [
+      27.0,
+      36.0,
+      43.0
+    ],
+    "oldest": [
+      24.0,
+      38.0,
+      50.0
+    ],
+    "youngest": [
+      2.0,
+      6.0,
+      16.0
+    ]
+  },
+  "forty": {
+    "n": 220,
+    "same_side": 119,
+    "same_four": 45,
+    "opening": 125,
+    "first_won": 116,
+    "live": 137,
+    "live_delay": 28.0,
+    "live_repeat": 122,
+    "live_went_elsewhere": 34,
+    "live_other_side": 58,
+    "formed": [
+      14.0,
+      21.0,
+      28.0
+    ],
+    "first_capture": [
+      44.75,
+      59.0,
+      71.0
+    ],
+    "gap": [
+      18.0,
+      36.0,
+      47.0
+    ],
+    "oldest": [
+      24.0,
+      40.0,
+      58.0
+    ],
+    "youngest": [
+      2.0,
+      6.0,
+      18.0
+    ]
+  },
+  "recent": {
+    "n": 1373,
+    "same_side": 633,
+    "same_four": 87,
+    "opening": 648,
+    "first_won": 698,
+    "live": 801,
+    "live_delay": 34.0,
+    "live_repeat": 773,
+    "live_went_elsewhere": 282,
+    "live_other_side": 432,
+    "formed": [
+      13.0,
+      16.0,
+      22.0
+    ],
+    "first_capture": [
+      47.0,
+      55.0,
+      64.0
+    ],
+    "gap": [
+      29.0,
+      37.0,
+      45.0
+    ],
+    "oldest": [
+      26.0,
+      40.0,
+      52.0
+    ],
+    "youngest": [
+      2.0,
+      8.0,
+      16.0
+    ]
+  }
+}

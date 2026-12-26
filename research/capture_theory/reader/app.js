@@ -75,6 +75,9 @@
   });
   const parts=Array.from(document.querySelectorAll('#article h2'));
   const shortTitle={
+    opening:'布局　什么样的三能留住',
+    middle:'中盘　两个点能保证什么',
+    match:'复盘　一组四的去向',
     2:'二　手子能撑几个回合',
     4:'四　找第二个启动点',
     5:'五　两子残局，数缺口',
@@ -91,6 +94,9 @@
     a.onclick=()=>{if(location.hash===a.hash) el.scrollIntoView()};
     return a;
   });
+  function selectChapter(current){
+    for(const tab of document.querySelectorAll('#sections a'))flag(tab,tab.id===current+'Tab');
+  }
   let articleTick=false;
   function markArticle(){
     articleTick=false;
@@ -98,6 +104,8 @@
     let i=-1;
     for(let a=0;a<parts.length;a++) if(parts[a].getBoundingClientRect().top<135) i=a;
     if(innerHeight+scrollY>=document.documentElement.scrollHeight-2)i=parts.length-1;
+    const key=parts[i]?.dataset.key;
+    selectChapter(!key?'read':/^\d+$/.test(key)?'ending':key);
     index.forEach((a,m)=>flag(a,m===i));
     if(i>=0 && matchMedia('(min-width:781px)').matches){
       const box=$('paperNav').parentElement;
@@ -134,6 +142,69 @@
   const gradients='<defs><radialGradient id="black" cx=".32" cy=".26" r=".74">'+
     '<stop stop-color="#54585a"/><stop offset=".48" stop-color="#262929"/><stop offset=".87" stop-color="#121415"/><stop offset="1" stop-color="#222324"/></radialGradient>'+
     '<radialGradient id="white" cx=".30" cy=".28" r=".77"><stop stop-color="#fff"/><stop offset=".58" stop-color="#fbfaf4"/><stop offset=".87" stop-color="#e8e5d9"/><stop offset="1" stop-color="#d3cfc0"/></radialGradient></defs>';
+  // Enumerate five-cell segments once per board size. A segment with both
+  // colours has no immediate use for either side until a stone disappears.
+  const geometryCache=new Map();
+  function segments(n){
+    if(geometryCache.has(n))return geometryCache.get(n);
+    const lines=[];
+    for(let y=0;y<n;y++)for(let x=0;x<n;x++)for(const [dx,dy] of [[1,0],[0,1],[1,1],[-1,1]]){
+      if(x+4*dx<0||x+4*dx>=n||y+4*dy>=n)continue;
+      lines.push(Array.from({length:5},(_,t)=>(y+t*dy)*n+x+t*dx));
+    }
+    geometryCache.set(n,lines);
+    return lines;
+  }
+  function analyse(board,n,p,a=null){
+    const counts=[[0,0,0,0,0],[0,0,0,0,0]],best=[new Map(),new Map()];
+    let through=0;
+    for(const cells of segments(n)){
+      if(a!==null&&!cells.includes(a))continue;
+      through++;
+      let b=0,w=0;
+      for(const i of cells){
+        if(board[i]==='b')b++;
+        if(board[i]==='w')w++;
+      }
+      if((b&&w)||(!b&&!w))continue;
+      const side=(b?1:-1)===p?0:1, amount=b+w, axis=cells[1]-cells[0];
+      if(amount<5)counts[side][amount]++;
+      if(a!==null && (best[side].get(axis)?.amount||0)<amount)
+        best[side].set(axis,{amount,ray:point(cells[0],n)+'-'+point(cells[4],n)});
+    }
+    const rays=i=>Array.from(best[i].values(),v=>v.ray);
+    const words=counts.map(row=>row.map((c,i)=>c?c+' 段'+['','一子','两子','三子','四子'][i]:'').filter(Boolean).join('、')||'无');
+    if(a===null)return {counts};
+    const note=point(a,n)+' 经过 '+through+' 个五格段。可接'+names(p)+'棋（绿）'+words[0]+'。可截'+names(-p)+'棋（红）'+words[1]+'。'+(counts[0][4]?'落下会收五，图示为收五前。':'');
+    return {counts,note,art:{focus:[a],rays:rays(0),warn:rays(1)}};
+  }
+  let probeArt=null;
+  function preview(a){
+    if(a===null){renderStep();return}
+    if(f.board[a]!=='.'||$('probe').hidden)return;
+    const {note,art}=analyse(f.board,g.n,f.p,a);
+    probeArt=art;
+    display=0;
+    modes.forEach(b=>b.setAttribute('aria-pressed','false'));
+    $('square').value=String(a);
+    $('resetProbe').hidden=false;
+    set('effect',note);
+    draw();
+  }
+  $('square').onchange=e=>preview(e.target.value===''?null:Number(e.target.value));
+  $('resetProbe').onclick=()=>preview(null);
+  function prepareProbe(){
+    probeArt=null;
+    const enabled=lesson().stage!=='ending'&&!f.done&&f.ph===0;
+    $('probe').hidden=!enabled;
+    $('wood').classList.toggle('ask',enabled);
+    if(!enabled)return;
+    $('square').replaceChildren();
+    add($('square'),'option','点棋盘空位').value='';
+    Array.from(f.board).forEach((s,i)=>{if(s==='.')add($('square'),'option',point(i,g.n)).value=i});
+    $('resetProbe').hidden=true;
+    set('effect','看这手能接哪些己方棋子、截哪些对方线路。棋谱保持原样。');
+  }
   function draw(){
     if(section==='read'||!f)return;
     const W=$('wood').getBoundingClientRect().width;
@@ -141,7 +212,7 @@
     const n=g.n, pitch=(W-10)/(n+1.35),m=.5*(W-(n-1)*pitch);
     geometry={m,pitch,W};
     const R=pitch*.447, green='#00604a', red='#a23012', parchment='#fff1cc',text='#594225';
-    const b=f.board,art=display===0?f.art||{}:{};
+    const b=f.board,art=display===0?probeArt||f.art||{}:{};
     const c=q=>m+pitch*q;
     const pair=i=>[c(i%n),c(Math.floor(i/n))];
     const axy=i=>pair(at(i,n));
@@ -247,12 +318,13 @@
   }
   function updateURL(){
     const url='#'+lessonPath();
-    history.replaceState(null,'',url);
-    $('lessonTab').href=url;
+    history.replaceState(history.state,'',url);
+
   }
   function renderStep(){
     const max=frameList.length-1;
     f=frameList[step];
+    prepareProbe();
     const latent=f.done||f.ph===1;
     if(latent && (display===1||display===2)) display=0;
     modes.forEach((b,i)=>{
@@ -272,7 +344,11 @@
     set('narration',f.note||detail);
     const body=$('numbers').tBodies[0];
     body.replaceChildren();
-    f.info.forEach((values,i)=>{
+    const early=lesson().stage!=='ending' && f.c===0 && !f.done && f.ph===0;
+    const headers=early?['两子段','三子段','成五点']:['成五点','最多连收','独立四子组'];
+    headers.forEach((s,i)=>$('numbers').tHead.rows[0].cells[i+1].textContent=s);
+    const rows=early?analyse(f.board,g.n,1).counts.map((row,i)=>[row[2],row[3],f.info[i][0]]):f.info;
+    rows.forEach((values,i)=>{
       const row=body.insertRow();
       row.insertCell().innerHTML='<i class="stone '+(i?'wht':'blk')+'"></i>'+(i?'白':'黑');
       values.forEach((value,t)=>row.insertCell().textContent=latent||(t===1&&f.ph===2)?'—':value);
@@ -297,19 +373,21 @@
   }
   function showLesson(raw,id,atIndex){
     const study=lesson();
-    set('topic',study.part);set('count',serial(k)+' / '+lessons.length);
+    const group=lessons.filter(x=>x.stage===study.stage);
+    const chapter={opening:'opening',middle:'middle',ending:'1'}[study.stage];
+    const link=$('sectionArticle');
+    const source=history.state?.source;
+    link.href=source||'#read/'+chapter;
+    link.onclick=source?e=>{e.preventDefault();history.back()}:null;
+    set('topic',study.part);set('count',serial(group.indexOf(study))+' / '+group.length);
     set('heading',study.heading);set('lead',study.body);
-    set('fact',study.fact);set('factLabel',study.grade==='网络实验'?'实验结果':'验证结果');
+    set('fact',study.fact);set('factLabel',study.grade==='同盘对照'?'两版网络怎样看':study.grade==='网络实验'?'实验结果':'验证结果');
     $('choices').replaceChildren();
     if(study.routes.length>1) study.routes.forEach((item,i)=>{
       const b=add($('choices'),'button',item.name);
       b.type='button';b.onclick=()=>chooseRoute(i);
     });
     directoryLinks.forEach((link,i)=>flag(link,i===k));
-    const next=lessons[k+1];
-    set('nextLesson',next?'下一例　'+next.title:'进入两子残局练习');
-    $('nextLesson').href=next?'#lesson/'+next.id:'#drill/1';
-    $('nextLesson').insertAdjacentHTML('beforeend',icon('right'));
     previousStep=0;
     chooseRoute(number(id,0,study.routes.length-1),atIndex,raw);
   }
@@ -329,8 +407,7 @@
     chooseRoute(r,route().start+(same?step:0),true);
   };
 
-  // Every question has either one winning vertex or none. A response leaves
-  // a highlighted diagram so that the alternative gaps can be counted.
+  // Support saved links from the original reader.
   function submit(choice){
     if(section!=='drill'||attempted.has(j))return;
     if(choice!==null && choice>=0 && f.board[choice]!=='.')return;
@@ -392,7 +469,7 @@
     g={n,rb:14,rw:14,moves:d.moves};
     f={board:squares.join(''),p:1,ph:0,done:0,s:three?[3,3,11,11]:[2,2,12,12],gone:[],line:[],mark:-1};
     display=0;
-    $('drillTab').href='#drill/'+(j+1);
+
     const pos=three?j+1-320:j+1;
     const level=three?'三子':'两子';
     set('quizType','九路残局 · 黑先 · 双方各剩'+level);
@@ -452,11 +529,14 @@
     boardInfo();
   }
   $('board').onclick=e=>{
-    if(section!=='drill'||!geometry||attempted.has(j))return;
+    if(!geometry||section==='read')return;
     const {m,pitch,W}=geometry,b=$('board').getBoundingClientRect();
     const col=Math.round(((e.clientX-b.left)/b.width*W-m)/pitch);
     const row=Math.round(((e.clientY-b.top)/b.height*W-m)/pitch);
-    if(row>=0&&row<9&&col>=0&&col<9)submit(col+9*row);
+    if(row>=0&&row<g.n&&col>=0&&col<g.n){
+      const a=col+g.n*row;
+      if(section==='lesson')preview(a);else submit(a);
+    }
   };
   $('none').onclick=()=>submit(-1);
   $('pick').onclick=()=>submit(Number($('answerPoint').value));
@@ -490,8 +570,11 @@
   function navigate(){
     document.querySelectorAll('dialog[open]').forEach(box=>box.close());
     const [mode,slug,variant,value,offset]=location.hash.slice(1).split('/');
-    section=mode==='read'||mode==='drill'?mode:'lesson';
-    for(const id of ['lesson','drill','read'])flag($(id+'Tab'),section===id);
+    section=mode==='lesson'||mode==='drill'?mode:'read';
+    if(section==='lesson')k=Math.max(0,lessons.findIndex(l=>l.id===slug));
+    selectChapter(section==='lesson'?lesson().stage:section==='drill'?'ending':'read');
+    $('probe').hidden=true;
+    probeArt=null;
     $('playground').hidden=section==='read';
     $('paper').hidden=section!=='read';
     $('lesson').hidden=section!=='lesson'; $('quiz').hidden=section!=='drill';
@@ -501,7 +584,8 @@
     $('wood').classList.remove('ask');
     if(section==='read'){
       const a=index.findIndex(x=>x.hash===location.hash);
-      if(a<0)window.scrollTo(0,0);else parts[a].scrollIntoView();
+      if(history.state?.articleY!=null)window.scrollTo(0,history.state.articleY);
+      else if(a<0)window.scrollTo(0,0);else parts[a].scrollIntoView();
       document.title='棋理研究 · 连五收子';markArticle();
     }else{
       window.scrollTo(0,0);
@@ -509,8 +593,7 @@
         j=number(slug,1,drills.length)-1;
         showDrill();document.title=$('topic').textContent+' '+$('jumpNumber').value+' · 连五收子';
       }else{
-        k=Math.max(0,lessons.findIndex(l=>l.id===slug));
-        showLesson(value==='all',variant,value==='all'?offset:value);
+        showLesson(value==='all',variant,value==='all'?offset:!slug?7:value);
         document.title=lesson().title+' · 连五收子';
       }
     }
@@ -523,6 +606,21 @@
       if(section==='lesson')go(step+d);else adjacent(d);
     }
   });
+  $('article').addEventListener('click',e=>{
+    const link=e.target.closest('a[href^="#lesson/"]');
+    if(!link||e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
+    e.preventDefault();
+    const source=location.hash||'#read';
+    history.replaceState({articleY:scrollY},'',source);
+    history.pushState({source},'',link.hash);
+    navigate();
+  });
+  for(const t of document.querySelectorAll('#sections a'))t.onclick=()=>{
+    if(t.hash===location.hash){
+      history.replaceState(null,'',t.hash);
+      navigate();
+    }
+  };
   if('scrollRestoration' in history)history.scrollRestoration='manual';
   window.addEventListener('hashchange',navigate);
   navigate();

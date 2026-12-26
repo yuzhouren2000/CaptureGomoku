@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<meta name="description" content="在棋盘上逐手读懂连五收子。23 个棋例、384 道残局练习、七路胜负证明与两版神经网络的对照实验。">
+<meta name="description" content="连五收子的布局与中盘。沿一局棋追踪第一组四的去向，用神经网络对照实验解释联络、封锁与收五时机。">
 <meta property="og:title" content="连五收子 · 棋理研究 | CaptureGomoku">
-<meta property="og:description" content="跟着 23 个棋例看收与不收，解 384 道残局，在 AI 分析室继续推演。">
+<meta property="og:description" content="从第一组四到第一次收五。棋谱、两版网络与规则推导给出怎样的解释？">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23eed09a'/%3E%3Cpath d='M8 0v32M24 0v32M0 8h32M0 24h32' stroke='%23966b38'/%3E%3Ccircle cx='8' cy='24' r='6' fill='%231c2624'/%3E%3Ccircle cx='24' cy='8' r='6' fill='%23fffdf4'/%3E%3C/svg%3E">
 <title>连五收子 · 棋理研究 | CaptureGomoku</title>
 <style>/* THEME */</style>
@@ -14,7 +14,7 @@
 <body>
 <header class="mast">
   <div class="mastin">
-    <a href="#lesson/wait" class="wordmark" aria-label="连五收子棋理研究首页">
+    <a href="#read" class="wordmark" aria-label="连五收子棋理研究首页">
       <svg width="38" height="38" viewBox="0 0 40 40" aria-hidden="true">
         <path d="M7 0V40 M20 0V40 M33 0V40 M0 7H40 M0 20H40 M0 33H40" stroke="currentColor" stroke-width=".8" opacity=".55"/>
         <circle cx="7" cy="33" r="5.6" fill="currentColor"/><circle cx="20" cy="20" r="5.6" fill="currentColor"/>
@@ -24,9 +24,12 @@
       <span>连五收子<small>棋理研究</small></span>
     </a>
     <nav id="sections" aria-label="主要内容">
-      <a href="#lesson/wait" id="lessonTab">棋例</a>
-      <a href="#drill/1" id="drillTab">练习</a>
-      <a href="#read" id="readTab">研究全文</a>
+      <a href="#read" id="readTab">总论</a>
+      <a href="#read/opening" id="openingTab">布局</a>
+      <a href="#read/middle" id="middleTab">中盘</a>
+      <a href="#read/match" id="matchTab">复盘</a>
+      <a href="#read/1" id="endingTab">残局</a>
+      <a href="#read/methods" id="methodsTab">依据</a>
     </nav>
     <div class="tools">
       <a id="dashboard" class="textlink" href="https://yuzhouren2000.github.io/CaptureGomoku/" title="返回训练看板" aria-label="返回训练看板"><span data-icon="grid"></span><span>训练看板</span></a>
@@ -36,7 +39,7 @@
   </div>
 </header>
 
-<main class="page" id="playground">
+<main class="page" id="playground" hidden>
   <div class="topline">
     <div class="left mini">
       <button type="button" class="library" id="openIndex"><span data-icon="list"></span>棋例目录<span data-icon="down"></span></button>
@@ -45,8 +48,8 @@
     </div>
     <div class="right mini">
       <span class="serial" id="count"></span>
-      <button type="button" id="previous" class="plain" title="上一题" aria-label="上一题"><span data-icon="left"></span></button>
-      <button type="button" id="following" class="plain" title="下一题" aria-label="下一题"><span data-icon="right"></span></button>
+      <button type="button" id="previous" class="plain" title="上一图" aria-label="上一图"><span data-icon="left"></span></button>
+      <button type="button" id="following" class="plain" title="下一图" aria-label="下一图"><span data-icon="right"></span></button>
     </div>
   </div>
   <div class="columns">
@@ -65,6 +68,13 @@
         <input type="range" id="slide" min="0" max="1" value="0" aria-label="回放进度">
         <span class="stepindex" id="stepIndex"></span>
         <button type="button" class="primary next" id="nextMove"><span id="nextText">下一步</span><span data-icon="right"></span></button>
+      </div>
+      <div id="probe" hidden>
+        <div class="controlrow">
+          <label for="square">试算落点</label><select id="square"></select>
+          <button type="button" class="textlink" id="resetProbe">恢复讲解</button>
+        </div>
+        <p class="mini" id="effect" aria-live="polite"></p>
       </div>
       <div id="diagramTools" class="mini">
         <div class="columnsense">
@@ -98,7 +108,7 @@
         <div class="linehead"><h2 id="factLabel">验证结果</h2></div>
         <p id="fact"></p>
       </div>
-      <a href="#lesson/wait" class="jumpcard" id="nextLesson"></a>
+      <div id="contextLinks"><a id="sectionArticle" href="#read">返回正文</a><a href="#read/match">一局复盘</a></div>
     </section>
     <section id="quiz" class="explain" hidden aria-label="残局练习">
       <div class="eyebrow" id="quizType">九路残局 · 黑先 · 双方各剩两子</div>
@@ -117,7 +127,7 @@
   </div>
 </main>
 
-<main class="page" id="paper" hidden>
+<main class="page" id="paper">
   <div class="readgrid">
     <aside class="toc"><h2>研究目录</h2><nav aria-label="研究目录" id="paperNav"></nav><button type="button" id="print" class="textlink"><span data-icon="print"></span>打印全文</button></aside>
     <article id="article"><!-- REPORT --></article>
@@ -147,12 +157,14 @@
     </div>
     <p>绿线和红虚线连接讲解中的关键位置。浅色虚影表示刚收走的五颗。查看某一方的成五点时，菱形表示能立即收五的空点，空心圈标出被对方占住的缺口。</p>
     <h3>盘面读数</h3>
+    <p>布局和中盘可点空位试算。绿实线显示能接的己方五格段，红虚线显示能截的对方五格段。每个方向每色只画已有棋子最多的一段，文字统计全部。试算不改变棋谱。若会收五，显示的是结算前的联系。</p>
     <dl>
+      <dt>两子段、三子段</dt><dd>连续五格中正好有两颗或三颗同色棋子，其余全空。相同几颗子可能出现在多个不同的五格段里，段数不等于独立的威胁数。</dd>
       <dt>成五点</dt><dd>这个颜色落下去就能收五的不同空点数。多条线共用一个空点，只算一次。</dd>
       <dt>最多连收</dt><dd>假设轮到此方落子且对手不能插手，这一回合最多能收几次。先有一组能启动，以后可用提子打开下一组。该数不代表推荐收几次。</dd>
       <dt>独立四子组</dt><dd>每段连续五格里有四颗同色子，剩下一格允许被对手占着。从中最多能选出几组互不共用旧子的组合。</dd>
     </dl>
-    <p>选线、提子尚未结算和终局时隐藏不适用的读数。对局途中只统计几何机会，不预测胜率。题图中的“第几局”按本次重建档案的顺序编号，从 0 起。</p>
+    <p>选线、提子尚未结算和终局时隐藏不适用的读数。对局途中只统计几何机会，不预测胜率。图中的“第几局”按本次重建档案的顺序编号，从 0 起。</p>
     <h3>回放与复盘</h3>
     <p>用左右方向键逐个动作查看，或拖动进度条。切换路线会回到同一题图。实战棋例可打开整盘原始棋谱。</p>
     <p>点“在分析室打开”，可在新标签页从当前这一步继续试下，包括选线和提子。在线分析需要联网。点“导出棋谱”也可保存从开局到当前画面的 JSON 文件，在 Studio 中导入。</p>

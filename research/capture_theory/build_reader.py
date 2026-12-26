@@ -2,6 +2,7 @@
 """Embed the verified lessons, exercises and report in an offline HTML reader."""
 from base import *
 from lessons import course
+from figures import illustrate
 from drills import drills,advanced
 from markdown_it import MarkdownIt
 from html import escape
@@ -11,10 +12,15 @@ def render(text):
     md=MarkdownIt('commonmark', dict(html=False)).enable('table')
     tokens=md.parse(text)
     seen=set()
+    sections={'布局':'opening','中盘':'middle','复盘':'match','十三':'methods'}
+    old_number=0
     for i,t in enumerate(tokens):
         if t.type=='heading_open' and t.tag=='h2':
             title=tokens[i+1].content
-            key='methods' if '证据与复现' in title else str(len(seen)+1)
+            key=sections.get(title.split()[0])
+            if not key:
+                old_number+=1
+                key=str(old_number)  # Preserve published links to chapters 1–12.
             assert key not in seen
             seen.add(key)
             t.attrSet('data-key',key)
@@ -37,7 +43,7 @@ def main():
     src=HERE/'reader'
     html=(src/'layout.html').read_text(encoding='utf8')
     js=(src/'app.js').read_text(encoding='utf8')
-    report=render((HERE/'REPORT.md').read_text(encoding='utf8'))
+    report=illustrate(render((HERE/'REPORT.md').read_text(encoding='utf8')),packet['lessons'])
     for section in re.findall(r'href="#lesson/([a-z0-9]+)',html+report):
         assert section in ids,section
     raw=json.dumps(packet,ensure_ascii=False,default=obj,allow_nan=False,separators=(',',':')).replace('<',r'\u003c')

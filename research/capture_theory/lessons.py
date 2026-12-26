@@ -85,7 +85,7 @@ def course():
         moves=parse(moves,n)
         frames=[snap(s)]
         for a in moves:frames.append(step(s,a))
-        frames[0]['name']='题图' if start else '空盘'
+        frames[0]['name']='局面' if start else '空盘'
         if labels is None:labels={}
         for k,m in labels.items():
             assert 0<=k<len(frames),(current['id'],k,len(frames))
@@ -634,9 +634,9 @@ def course():
            source='stock-'+str(k))
         assert coord(a,15)==('G7' if k<4 else 'N8' if k==4 else 'F1')
 
-    new('start','布局与时机','开局七手','从 E5 起手，前七手在争什么？',
+    new('start','布局 · 第一片棋','开局七手','从 E5 起手，前七手在争什么？',
         '15 路各 40 子。固定第一手后，分别让 215 和 220 两版网络每一步重新搜索 384 次。两条变化前七手一致。可以沿途数一数，哪些五格段被占用，哪些被切断。',
-        '对照首着位置时，先验偏好、强制落下后的估值和实际对弈结果是三个不同问题。E5 是练习起点，未证明是唯一最佳首着。','网络实验')
+        '对照首着位置时，先验偏好、强制落下后的估值和实际对弈结果是三个不同问题。E5 是观察起点，未证明是唯一最佳首着。','网络实验')
     startgame=dict(n=15,rb=40,rw=40,moves=[])
     traces=load(DATA/'traces.json')
     for it in [220,215]:
@@ -657,7 +657,22 @@ def course():
         s=line(str(it)+' 版',startgame,' '.join(mv),common,
             {0:marks('E5 H8'),1:marks('E5'),2:marks('F6','','E5-F6'),3:marks('E7','','E5-E7'),
              5:marks('F4','','E5-F4'),6:marks('I7','','G5-K9'),7:marks('I7','','E7-I7','G5-K9')})
-    assert len(lessons)==len({x['id'] for x in lessons})==23
+    from fieldnotes import add_field_lessons
+    prior={x['id']:x for x in lessons}
+    lessons[:]=[prior.pop('start')]
+    last_opening=add_field_lessons(new,line,marks,gs)
+    stage='opening'
+    for x in lessons:
+        x['stage']=stage
+        if x['id']==last_opening:stage='middle'
+    for code in ('capital','cross','unlock','entry','stock'):
+        x=prior.pop(code)
+        x.update(stage='middle',part='中盘 · '+('手子与时机' if code=='stock' else '连收结构'))
+        lessons.append(x)
+    for x in prior.values():
+        x['stage']='ending'
+        lessons.append(x)
+    assert len(lessons)==len({x['id'] for x in lessons})
     return dict(lessons=lessons,games=games)
 
 if __name__=='__main__':

@@ -1,0 +1,79 @@
+{
+  "lines": {
+    "5": {
+      "responses": 80,
+      "patterns": 40,
+      "robust": 0,
+      "active": 10
+    },
+    "6": {
+      "responses": 176,
+      "patterns": 80,
+      "robust": 0,
+      "active": 24
+    },
+    "7": {
+      "responses": 288,
+      "patterns": 124,
+      "robust": 1,
+      "active": 41
+    },
+    "8": {
+      "responses": 400,
+      "patterns": 168,
+      "robust": 2,
+      "active": 58
+    },
+    "9": {
+      "responses": 512,
+      "patterns": 212,
+      "robust": 3,
+      "active": 75
+    },
+    "10": {
+      "responses": 624,
+      "patterns": 256,
+      "robust": 4,
+      "active": 92
+    },
+    "11": {
+      "responses": 736,
+      "patterns": 300,
+      "robust": 5,
+      "active": 109
+    },
+    "12": {
+      "responses": 848,
+      "patterns": 344,
+      "robust": 6,
+      "active": 126
+    },
+    "13": {
+      "responses": 960,
+      "patterns": 388,
+      "robust": 7,
+      "active": 143
+    },
+    "14": {
+      "responses": 1072,
+      "patterns": 432,
+      "robust": 8,
+      "active": 160
+    },
+    "15": {
+      "responses": 1184,
+      "patterns": 476,
+      "robust": 9,
+      "active": 177
+    }
+  },
+  "engine": {
+    "possible": 205,
+    "guaranteed": 109,
+    "positions": 256,
+    "moves": 52424,
+    "blocks": 52079,
+    "double": 345,
+    "replies": 67856
+  }
+}
