@@ -129,7 +129,8 @@ td,th{border-bottom:1px solid var(--border);padding:.45em .5em}
 #numbers th:last-child,#numbers td:last-child{padding-right:.2em}
 #numbers .stone{width:14px;height:14px;margin-right:8px;vertical-align:-1px}
 #numbers td:first-child{font-size:.9rem}
-#viewTools{display:flex;gap:7px;flex-wrap:wrap;margin-top:.95rem}
+#balanceReadout{margin-top:.6rem;font-variant-numeric:tabular-nums}
+#viewTools{display:flex;gap:7px;flex-wrap:wrap;margin-top:.75rem}
 #viewTools button{padding:.42em .9em;font-size:.8rem;min-height:31px}
 .asidefact{margin-top:24px}
 .asidefact p{font-size:.91rem;color:var(--soft);line-height:1.8;margin-top:.35rem}
@@ -363,7 +364,8 @@ dialog::backdrop{background:rgba(10,23,20,.48)}
  .wordmark span{display:none}
 }
 @media(max-width:460px){
- #sections{gap:12px;margin:0}
+ #sections{gap:clamp(7px,2.4vw,11px);margin:0}
+ #sections a{font-size:.9rem}
  .plate{grid-template-columns:1fr;margin-block:1.25rem}
  .diagramLink{width:min(100%,365px);margin:auto}
  .wordmark{display:none}
@@ -375,7 +377,8 @@ dialog::backdrop{background:rgba(10,23,20,.48)}
  #effect{font-size:.78rem}
 }
 @media(max-width:365px){
- #sections{gap:9px}
+ #sections{gap:6px}
+ #sections a{font-size:.84rem}
  .tools .plain,#dashboard{min-width:27px;padding:3px}
  .topline:has(#drillIndex:not([hidden])) .right{gap:0}
  #drillIndex{gap:3px}

@@ -12,7 +12,7 @@ def render(text):
     md=MarkdownIt('commonmark', dict(html=False)).enable('table')
     tokens=md.parse(text)
     seen=set()
-    sections={'布局':'opening','中盘':'middle','复盘':'match','十三':'methods'}
+    sections={'布局':'opening','中盘':'middle','全局':'value','复盘':'match','十三':'methods'}
     old_number=0
     for i,t in enumerate(tokens):
         if t.type=='heading_open' and t.tag=='h2':

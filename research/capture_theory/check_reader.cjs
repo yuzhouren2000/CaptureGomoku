@@ -6,8 +6,8 @@ const {GameState}=require('../../capture_gomoku/studio_ui/engine_worker.js');
 const html=fs.readFileSync(path.join(__dirname,'study.html'),'utf8');
 const essay=html.split('<article id="article">')[1].split('</article>')[0];
 assert(!essay.includes('#drill/'));
-assert.equal(essay.match(/class="diagramLink"/g).length,8);
-for(const section of ['opening','middle','match','1','10','methods'])assert(essay.includes('data-key="'+section+'"'));
+assert.equal(essay.match(/class="diagramLink"/g).length,14);
+for(const section of ['opening','middle','value','match','1','10','methods'])assert(essay.includes('data-key="'+section+'"'));
 const {lessons,games,drills}=JSON.parse(html.split('<script id="source" type="application/json">')[1].split('</script>')[0]);
 function replay(g,moves){
   const s=new GameState(g.n,g.rb,g.rw);
@@ -56,6 +56,7 @@ function check(s,f){
   assert.equal(f.z,+s.is_bonus_move);assert.equal(f.done,+s.done);
   assert.equal(f.winner,s.winner);assert.equal(f.c,s.total_captures);
   assert.equal(f.ply,s.ply);assert.equal(f.reason,s.term_reason);assert.equal(f.t,s.chain_length);
+  assert.equal(Boolean(f.grow),!s.done&&s.phase===0);
   if(s.phase!==1) for (let i=0;i<2;i++){
     const [stats,h]=diagrams(s,i===0?1:-1);
     assert.deepEqual(f.info[i],stats);assert.deepEqual(f.h[i],h);
@@ -76,6 +77,21 @@ for(const g of Object.values(games)) checkLine(g,[],g.moves,g.frames);
 for(const l of lessons)for(const d of l.routes){
   routes++;
   const g=games[d.game];checkLine(g,g.moves.slice(0,d.start),d.moves,d.frames);
+  if(l.stage==='value')for(const f of d.frames){
+    if(!f.grow)continue;
+    for(const i of [0,1]){
+      const board=Array.from(f.board,c=>c==='.'?0:c==='b'?1:-1),col=i?-1:1;
+      const points=[];
+      for(let j=0;j<board.length;j++){
+        if(board[j]||f.h[i].includes(j))continue;
+        board[j]=col;
+        const q=diagrams({n:g.n,board,done:true,getOnBoard:()=>0,getReserve:()=>0},col)[0][2];
+        if(q>f.info[i][2])points.push(j);
+        board[j]=0;
+      }
+      assert.deepEqual(f.grow[i],points);
+    }
+  }
 }
 let tested=0,wins=0,three=0,defences=0;
 for(const d of drills) {

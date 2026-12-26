@@ -18,7 +18,8 @@ def snap(s,desc='起点',a=-1,removed=(),picked=(),add=-1):
         m=min(len(pack(F)),s.total_stones(-p)) if s._get_reserve(p) and not s.done else 0
         info.append([len(h),m,len(pack(F,True))])
         markers.append(h)
-    return dict(p=s.to_play,ph=s.phase,z=int(s.is_bonus_move),done=int(s.done),winner=s.winner,
+    grow=[sorted(profile(s.board,s.n,p)[2]) for p in (1,-1)] if s.phase==PLACE and not s.done else None
+    return dict(p=s.to_play,ph=s.phase,z=int(s.is_bonus_move),done=int(s.done),winner=s.winner,grow=grow,
        reason=s.term_reason,ply=s.ply,c=s.total_captures,t=s.chain_length,s=flags,
        board=''.join('.bw'[i] for i in s.board),info=info,h=markers,
        a=a,name=desc,gone=list(removed),line=list(picked),mark=add)
@@ -669,6 +670,11 @@ def course():
         x=prior.pop(code)
         x.update(stage='middle',part='中盘 · '+('手子与时机' if code=='stock' else '连收结构'))
         lessons.append(x)
+    from value_replays import balances
+    start=len(lessons)
+    balances(new,line,marks)
+    for x in lessons[start:]:
+        x['stage']='value'
     for x in prior.values():
         x['stage']='ending'
         lessons.append(x)

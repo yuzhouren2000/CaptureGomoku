@@ -77,6 +77,7 @@
   const shortTitle={
     opening:'布局　什么样的三能留住',
     middle:'中盘　两个点能保证什么',
+    value:'全局　怎样判断谁占优',
     match:'复盘　一组四的去向',
     2:'二　手子能撑几个回合',
     4:'四　找第二个启动点',
@@ -290,6 +291,7 @@
         over+='<path d="M'+x+' '+(y-rad)+'l'+rad+' '+rad+' -'+rad+' '+rad+' -'+rad+' -'+rad+'Z" fill="'+(black?'#132321':'#fffef5')+'" stroke="'+green+'" stroke-width="'+stroke*1.1+'"/>';
       }
     }
+    if(display>=4 && f.grow)for(const i of f.grow[display-4])ring(i,green);
     $('board').setAttribute('viewBox','0 0 '+W+' '+W);
     $('board').innerHTML=v+stones+over;
     const coordlist=col=>Array.from(b,(ch,i)=>ch===col?point(i,n):null).filter(Boolean).join('、')||'无';
@@ -309,7 +311,7 @@
     set('status',f.done?(f.winner?names(f.winner)+'胜':'和棋'):names(f.p)+(f.ph===1?'选线':f.ph===2?'提子':f.z?'再落':'落子'));
     draw();
   }
-  const modes=['讲解','黑成五点','白成五点','净盘'].map((key,i)=>{
+  const modes=['讲解','黑成五点','白成五点','净盘','黑增组点','白增组点'].map((key,i)=>{
     const b=add($('viewTools'),'button',key);
     b.type='button';b.onclick=()=>{display=i;renderStep()};return b;
   });
@@ -326,9 +328,9 @@
     f=frameList[step];
     prepareProbe();
     const latent=f.done||f.ph===1;
-    if(latent && (display===1||display===2)) display=0;
+    if((latent && (display===1||display===2)) || (!f.grow && display>=4)) display=0;
     modes.forEach((b,i)=>{
-      b.setAttribute('aria-pressed',String(display===i));b.disabled=Boolean(latent&&(i===1||i===2));
+      b.setAttribute('aria-pressed',String(display===i));b.disabled=i>=4?!f.grow:Boolean(latent&&(i===1||i===2));
     });
     boardInfo();
     $('slide').max=max;$('slide').value=step;
@@ -344,7 +346,12 @@
     set('narration',f.note||detail);
     const body=$('numbers').tBodies[0];
     body.replaceChildren();
-    const early=lesson().stage!=='ending' && f.c===0 && !f.done && f.ph===0;
+    const early=['opening','middle'].includes(lesson().stage) && f.c===0 && !f.done && f.ph===0;
+    $('balanceReadout').hidden=!f.grow;
+    if(f.grow){
+      const pair=fn=>'黑 '+fn(0)+'，白 '+fn(1);
+      set('balanceReadout','账面 '+pair(i=>f.s[i]+4*f.info[i][2])+'　·　增组点 '+pair(i=>f.grow[i].length));
+    }
     const headers=early?['两子段','三子段','成五点']:['成五点','最多连收','独立四子组'];
     headers.forEach((s,i)=>$('numbers').tHead.rows[0].cells[i+1].textContent=s);
     const rows=early?analyse(f.board,g.n,1).counts.map((row,i)=>[row[2],row[3],f.info[i][0]]):f.info;
@@ -374,7 +381,7 @@
   function showLesson(raw,id,atIndex){
     const study=lesson();
     const group=lessons.filter(x=>x.stage===study.stage);
-    const chapter={opening:'opening',middle:'middle',ending:'1'}[study.stage];
+    const chapter={opening:'opening',middle:'middle',value:'value',ending:'1'}[study.stage];
     const link=$('sectionArticle');
     const source=history.state?.source;
     link.href=source||'#read/'+chapter;

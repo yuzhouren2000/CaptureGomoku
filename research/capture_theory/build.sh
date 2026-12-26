@@ -13,6 +13,6 @@ build_extension() {
 }
 build_extension theory batch
 build_extension choices batch -DCG_CHOICES
-for module in exact sweep checkturn quiet verifyquiet checkthird; do
+for module in exact sweep checkturn quiet verifyquiet checkthird triplepack checkgrowth; do
   build_extension "$module" "$module"
 done

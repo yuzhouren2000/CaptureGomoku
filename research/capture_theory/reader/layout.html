@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="color-scheme" content="light dark">
-<meta name="description" content="连五收子的布局与中盘。沿一局棋追踪第一组四的去向，用神经网络对照实验解释联络、封锁与收五时机。">
+<meta name="description" content="从连五收子的规则推导布局、中盘与全局判断。用逐手棋谱、胜负证明和自弈对照，检查一组四能否收回、被拆或得到补充。">
 <meta property="og:title" content="连五收子 · 棋理研究 | CaptureGomoku">
 <meta property="og:description" content="从第一组四到第一次收五。棋谱、两版网络与规则推导给出怎样的解释？">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%23eed09a'/%3E%3Cpath d='M8 0v32M24 0v32M0 8h32M0 24h32' stroke='%23966b38'/%3E%3Ccircle cx='8' cy='24' r='6' fill='%231c2624'/%3E%3Ccircle cx='24' cy='8' r='6' fill='%23fffdf4'/%3E%3C/svg%3E">
@@ -27,6 +27,7 @@
       <a href="#read" id="readTab">总论</a>
       <a href="#read/opening" id="openingTab">布局</a>
       <a href="#read/middle" id="middleTab">中盘</a>
+      <a href="#read/value" id="valueTab">全局</a>
       <a href="#read/match" id="matchTab">复盘</a>
       <a href="#read/1" id="endingTab">残局</a>
       <a href="#read/methods" id="methodsTab">依据</a>
@@ -102,6 +103,7 @@
           <thead><tr><th>棋方</th><th>成五点</th><th>最多连收</th><th>独立四子组</th></tr></thead>
           <tbody></tbody>
         </table>
+        <div id="balanceReadout" class="mini"></div>
         <div id="viewTools" aria-label="棋盘标记类型" role="group"></div>
       </div>
       <div class="asidefact">
@@ -165,6 +167,7 @@
       <dt>独立四子组</dt><dd>每段连续五格里有四颗同色子，剩下一格允许被对手占着。从中最多能选出几组互不共用旧子的组合。</dd>
     </dl>
     <p>选线、提子尚未结算和终局时隐藏不适用的读数。对局途中只统计几何机会，不预测胜率。图中的“第几局”按本次重建档案的顺序编号，从 0 起。</p>
+    <p>账面等于手子加上独立四子组数的四倍，包括暂时被堵的组。增组点用绿圈标出，在这一点普通落子，独立四子组的最大数量会多一。成五时必须收走，不能算增组。两项都无法单独判胜负。</p>
     <h3>回放与复盘</h3>
     <p>用左右方向键逐个动作查看，或拖动进度条。切换路线会回到同一题图。实战棋例可打开整盘原始棋谱。</p>
     <p>点“在分析室打开”，可在新标签页从当前这一步继续试下，包括选线和提子。在线分析需要联网。点“导出棋谱”也可保存从开局到当前画面的 JSON 文件，在 Studio 中导入。</p>

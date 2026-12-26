@@ -11,6 +11,12 @@ PLATES={
     'quality/1/1':('A6',9,'D10 E10 F10','B10 C10 G10 H10','B10-H10'),
     'jointfour/0/1':('A1',11,'F2','B6 G1 G3','G1-B6 F2-J6'),
     'ignore/2/1':('B2',11,'J10','B2 J11 K11','G7-K11 J7-J11 B2-F6'),
+    'race/0/0':('C3',11,'I8','I5 I6 I10 I11 F8 G8 K8 L8','H8-J8 I7-I9'),
+    'race/1/0':('C3',11,'','F8 G8 K8 L8 F10 G10 K10 L10','H8-J8 H10-J10'),
+    'swing/0/0':('A1',7,'D7','G4 G5','A1-E1'),
+    'swing/1/0':('A1',7,'G4','G5 G2 G7','G2-G7'),
+    'rebuild/0/0':('C3',11,'','K7 K12 L8 K6 F11','K8-K11 F7-J7 F8-J8'),
+    'rebuild/0/6':('C3',11,'I10 D8 D11','', 'G5-D8 G8-D11 F10-J10'),
     'timeline/2/0':('B1',12,'E6','L5 E10 C8 H3','E2-E10 C8-H3 H9-L5'),
     'timeline/2/2':('B1',12,'E6','K11','E2-E6 G7-K11'),
 }
@@ -20,12 +26,13 @@ def board(key,lessons):
     name,r,t=key.split('/')
     f=lessons[name]['routes'][int(r)]['frames'][int(t)]
     b=f['board']
-    assert len(b)==225
+    size_n=int(len(b)**0.5)
+    assert size_n**2==len(b)
     corner,n,hot,holes,segments=PLATES[key]
     x0,y0=ord(corner[0])-65,int(corner[1:])-1
     size=40*n+40
     def xy(pt):
-        y,x=divmod(idx(pt,15),15)
+        y,x=divmod(idx(pt,size_n),size_n)
         assert x0<=x<x0+n and y0<=y<y0+n,pt
         return 40*(x-x0+1),40*(y-y0+1)
     svg=[f'<svg viewBox="0 0 {size} {size}" aria-hidden="true">',
@@ -40,12 +47,12 @@ def board(key,lessons):
         X,Y=xy(v)
         svg.append(f'<path d="M{x} {y}L{X} {Y}" stroke="#06806b" stroke-width="7" opacity=".78" stroke-linecap="round"/>')
     for i,stone in enumerate(b):
-        if stone=='.' or not (x0<=i%15<x0+n and y0<=i//15<y0+n):continue
-        x,y=xy(coord(i,15))
+        if stone=='.' or not (x0<=i%size_n<x0+n and y0<=i//size_n<y0+n):continue
+        x,y=xy(coord(i,size_n))
         color,edge=('#202421','#0b0f0d') if stone=='b' else ('#fffef7','#ad997a')
         svg.append(f'<circle cx="{x}" cy="{y}" r="17" fill="{color}" stroke="{edge}" stroke-width="1.1"/>')
     for pt in holes.split():
-        assert b[idx(pt,15)]=='.',(key,pt)
+        assert b[idx(pt,size_n)]=='.',(key,pt)
         x,y=xy(pt)
         svg.append(f'<circle cx="{x}" cy="{y}" r="9" fill="#f0d3a2" stroke="#006450" stroke-width="4"/>')
     for pt in hot.split():
